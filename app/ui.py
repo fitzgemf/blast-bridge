@@ -554,10 +554,10 @@ input, textarea {background:var(--bb-surface)!important;}
   background:var(--bb-page); border-radius:5px 5px 0 0; color:var(--bb-muted);
   font-weight:650; font-size:11px; line-height:1.25;}
 .st-key-unit-roster .bb-unit-cells {
-  display:grid; align-items:center; gap:8px;
-  grid-template-columns:minmax(0,1.15fr) minmax(0,.8fr) minmax(0,1.25fr) 72px
-    77px 56px minmax(112px,1.3fr) minmax(0,.8fr);}
-.st-key-unit-roster .bb-unit-cells > * {min-width:0; overflow-wrap:anywhere;}
+  display:grid; align-items:center; gap:6px;
+  grid-template-columns:minmax(126px,1.15fr) 42px minmax(0,1.25fr) 69px
+    73px 53px minmax(132px,1.3fr) 66px;}
+.st-key-unit-roster .bb-unit-cells > * {min-width:0; overflow-wrap:break-word; hyphens:auto;}
 .st-key-unit-roster :is(.bb-unit-table-header .bb-unit-cells > *, .bb-unit-num, .bb-unit-last) {
   white-space:nowrap;}
 .st-key-unit-roster .bb-unit-data {font-size:12px; line-height:1.25;}
@@ -571,15 +571,17 @@ input, textarea {background:var(--bb-surface)!important;}
   font-size:11px; white-space:nowrap;}
 .st-key-unit-roster .bb-unit-pill {
   display:inline-block; border-radius:9px; padding:2px 5px;
-  background:var(--bb-subtle); color:var(--bb-muted); font-size:11px; line-height:1.2;}
+  background:var(--bb-subtle); color:var(--bb-muted); font-size:11px; line-height:1.2;
+  max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  vertical-align:middle;}
 .st-key-unit-roster .bb-unit-pill.review {color:#663E75; background:#F1EBF4;}
 .st-key-unit-roster .bb-unit-pill.medical {color:var(--bb-followup); background:#F5EDE1;}
 .st-key-unit-roster .bb-unit-pill.urgent {color:var(--bb-urgent); background:#F6E7E7;}
 .st-key-unit-roster .bb-unit-pill.empty {background:transparent; padding:0;}
 @media (max-width:850px) {
   .st-key-unit-roster .bb-unit-cells {
-    grid-template-columns:minmax(0,1.45fr) minmax(0,.95fr) 72px
-      56px minmax(112px,1.35fr) minmax(0,.95fr);}
+    grid-template-columns:minmax(110px,1.45fr) 42px 69px
+      53px minmax(0,1.35fr) 66px;}
   .st-key-unit-roster :is(.bb-unit-role,.bb-unit-last) {display:none;}
 }
 @media (max-width:580px) {
@@ -928,12 +930,13 @@ def unit_person_cells_html(row: PersonnelRow) -> str:
     followup_title = escape(followup.label if followup else "—")
     last = f"{row.last_record_date:%d %b %Y}" if row.last_record_date else "—"
     section = escape(one_line(row.section))
+    short_section = section.removesuffix(" Section")
     return (
         '<div class="bb-unit-cells bb-unit-data">'
         f'<div class="bb-unit-name"><strong>{escape(one_line(row.name))}</strong>'
         f"<small>{escape(one_line(row.callsign))}</small>"
         f'<small class="bb-unit-section-narrow">{section}</small></div>'
-        f'<span class="bb-unit-section">{section}</span>'
+        f'<span class="bb-unit-section" title="{section}">{short_section}</span>'
         f'<span class="bb-unit-role">{escape(one_line(row.home_position))}</span>'
         f'<span class="bb-unit-num">{row.approved_events} / {row.distinct_event_days}</span>'
         f'<span class="bb-unit-last">{last}</span>'

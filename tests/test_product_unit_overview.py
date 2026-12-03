@@ -72,6 +72,9 @@ def test_section_scope_and_stable_findings(conn: Connection) -> None:
     assert whole.findings[0].event_ids == ("EVT-DEMO-03", "EVT-DEMO-06", "EVT-DEMO-C3")
     assert whole.findings[1].count == 0
     assert whole.findings[2].event_ids == ("EVT-DEMO-S1", "EVT-DEMO-S2")
+    assert [candidate.source_ids for candidate in whole.shared_candidates] == [
+        ("EVT-DEMO-S1", "EVT-DEMO-S2")
+    ]
     assert [finding.code for finding in third.findings] == [item.code for item in whole.findings]
 
 
@@ -116,6 +119,18 @@ def test_shared_candidates_respect_period_but_pending_drafts_include_any_date(
     assert overview.metrics.pending_drafts == pending.count == 2
     assert pending.event_ids == ("EVT-DEMO-S1", "EVT-DEMO-S2")
     assert "Currently pending (any date)" in pending.detail
+
+
+def test_reconstruction_outside_period_still_suppresses_its_pair(conn: Connection) -> None:
+    source_id, source, _ = DEMO_SOURCE_DRAFTS[0]
+    other_id = DEMO_SOURCE_DRAFTS[1][0]
+    outside = source.model_copy(update={"event_date": date(2026, 4, 30)})
+    store.save_draft(conn, outside, reconstructed_from=(source_id, other_id))
+
+    overview = build_unit_overview(conn, period=PERIOD, assessments={})
+    shared = next(item for item in overview.findings if item.code == "possible_shared_event")
+    assert overview.metrics.possible_shared_events == shared.count == 0
+    assert overview.shared_candidates == shared.event_ids == ()
 
 
 def _assessment(

@@ -69,6 +69,7 @@ class UnitOverview(ProductModel):
     metrics: UnitMetrics
     activity: tuple[MonthActivity, ...]
     findings: tuple[Finding, ...]
+    shared_candidates: tuple[SharedEventCandidate, ...]
     personnel: tuple[PersonnelRow, ...]
     limitations: tuple[str, ...] = LIMITATIONS
 
@@ -87,12 +88,16 @@ def period_shared_events(
     current = [
         source for source in sources if period.start <= source.draft.event_date <= period.end
     ]
-    candidates = possible_shared_events(current)
-    if scope is None:
-        return candidates
-    relevant_ids = {source.event_id for source in current if participants(source) & scope}
+    current_ids = {source.event_id for source in current}
+    relevant_ids = {
+        source.event_id for source in current if scope is None or participants(source) & scope
+    }
+    # A reconstruction can resolve two in-period sources even when dated outside the period.
     return [
-        candidate for candidate in candidates if relevant_ids.intersection(candidate.source_ids)
+        candidate
+        for candidate in possible_shared_events(sources)
+        if current_ids.issuperset(candidate.source_ids)
+        and relevant_ids.intersection(candidate.source_ids)
     ]
 
 
@@ -188,7 +193,8 @@ def build_unit_overview(
     pending_ids = {
         event.event_id for event in drafts if section is None or event_people[event.event_id]
     }
-    candidates = period_shared_events(sources, period, scope if section is not None else None)
+    candidate_scope = scope if section is not None else None
+    candidates = tuple(period_shared_events(sources, period, candidate_scope))
     shared_ids = {event_id for candidate in candidates for event_id in candidate.source_ids}
 
     personnel = _personnel_rows(conn, person_ids, period, assessments)
@@ -224,6 +230,7 @@ def build_unit_overview(
             possible_shared_events=len(candidates),
         ),
         activity=activity,
+        shared_candidates=candidates,
         findings=(
             Finding(
                 code="unknown_activity_count",

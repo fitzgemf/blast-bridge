@@ -55,8 +55,16 @@ def test_occupational_history_page_is_hidden_and_linked_from_profile() -> None:
     assert "open_occupational_history(person_id)" in ast.unparse(functions["history"])
     opener = ast.unparse(functions["open_occupational_history"])
     assert "st.session_state['occupational_person_id'] = person_id" in opener
+    assert "st.session_state['occupational_origin'] = origin" in opener
     assert "st.switch_page(PAGES['occupational'])" in opener
-    assert "open_history(person_id)" in ast.unparse(functions["occupational_history"])
+    history_page = ast.unparse(functions["occupational_history"])
+    assert "open_history(person_id)" in history_page
+    assert "st.switch_page(PAGES['unit'])" in history_page
+    for name in ("unit_person_row", "unit_finding_details"):
+        assert "open_occupational_history(row.person_id, origin='unit')" in ast.unparse(
+            functions[name]
+        )
+    assert "overview.shared_candidates" in ast.unparse(functions["unit_shared_events"])
 
 
 def test_occupational_downloads_share_the_displayed_history() -> None:

@@ -9,7 +9,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from html import escape
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 from uuid import uuid4
 
 import altair as alt
@@ -106,7 +106,6 @@ from blastbridge.product.models import (
 )
 from blastbridge.product.occupational_history import (
     OccupationalHistory,
-    ReportingPeriod,
     build_person_history,
     history_json,
     trailing_period,
@@ -156,7 +155,6 @@ from blastbridge.product.unit_overview import (
     PersonnelRow,
     UnitOverview,
     build_unit_overview,
-    period_shared_events,
     sections,
 )
 
@@ -496,8 +494,11 @@ def open_history(person_id: str) -> None:
     st.switch_page(PAGES["person"])
 
 
-def open_occupational_history(person_id: str) -> None:
+def open_occupational_history(
+    person_id: str, *, origin: Literal["unit", "person"] = "person"
+) -> None:
     st.session_state["occupational_person_id"] = person_id
+    st.session_state["occupational_origin"] = origin
     st.switch_page(PAGES["occupational"])
 
 
@@ -2753,15 +2754,16 @@ def unit_event_row(event: TrainingEvent, key: str) -> None:
                 open_review(event.event_id)
 
 
-def unit_shared_events(period: ReportingPeriod, scope: set[str] | None) -> None:
-    sources = [
-        *store.list_events(CONN, EventStatus.DRAFT, limit=-1),
-        *store.list_events(CONN, EventStatus.APPROVED, limit=-1),
-    ]
-    by_id = {source.event_id: source for source in sources}
+def unit_shared_events(overview: UnitOverview) -> None:
     names = {person_id: person.display_name for person_id, person in PEOPLE.items()}
-    for candidate in period_shared_events(sources, period, scope):
-        first, second = (by_id[event_id] for event_id in candidate.source_ids)
+    for candidate in overview.shared_candidates:
+        first_id, second_id = candidate.source_ids
+        try:
+            first = store.get_event(CONN, first_id)
+            second = store.get_event(CONN, second_id)
+        except store.StoreError:
+            st.caption("A source record is no longer available.")
+            continue
         ui.compact_line(f"{first.event_id} + {second.event_id}")
         for source in (first, second):
             unit_event_row(source, f"shared-{candidate.key}")
@@ -2781,11 +2783,9 @@ def unit_finding_details(
     finding: Finding,
     overview: UnitOverview,
     assessments: Mapping[str, ReadinessAssessment],
-    period: ReportingPeriod,
-    section: str | None,
 ) -> None:
     if finding.code == "possible_shared_event":
-        unit_shared_events(period, set(overview.person_ids) if section is not None else None)
+        unit_shared_events(overview)
     elif finding.code == "months_without_records":
         for month in overview.activity:
             if month.state == "no_records_available":
@@ -2803,7 +2803,7 @@ def unit_finding_details(
                 pattern.reason if pattern and pattern.reason else "Pattern comparison unavailable."
             )
             if st.button("Occupational history", key=f"unit-insufficient-{row.person_id}"):
-                open_occupational_history(row.person_id)
+                open_occupational_history(row.person_id, origin="unit")
     else:
         for event_id in finding.event_ids:
             try:
@@ -2821,8 +2821,6 @@ def toggle_unit_finding(key: str) -> None:
 def unit_documentation(
     overview: UnitOverview,
     assessments: Mapping[str, ReadinessAssessment],
-    period: ReportingPeriod,
-    section: str | None,
 ) -> None:
     st.markdown('<h3 id="unit-documentation">Documentation quality</h3>', unsafe_allow_html=True)
     for finding in overview.findings:
@@ -2845,7 +2843,7 @@ def unit_documentation(
                     args=(key,),
                 )
             if expanded:
-                unit_finding_details(finding, overview, assessments, period, section)
+                unit_finding_details(finding, overview, assessments)
 
 
 def unit_person_row(row: PersonnelRow) -> None:
@@ -2872,7 +2870,7 @@ def unit_person_row(row: PersonnelRow) -> None:
                 key=f"unit-history-{row.person_id}",
                 type="tertiary",
             ):
-                open_occupational_history(row.person_id)
+                open_occupational_history(row.person_id, origin="unit")
 
 
 def unit_personnel(overview: UnitOverview) -> None:
@@ -2912,6 +2910,7 @@ def unit_intelligence() -> None:
                 required=True,
                 format_func=lambda value: value or "All sections",
                 key="unit-scope",
+                persist_state="session",
                 wrap=True,
             )
             months = st.segmented_control(
@@ -2921,6 +2920,7 @@ def unit_intelligence() -> None:
                 required=True,
                 format_func=lambda value: f"{value} months",
                 key="unit-period",
+                persist_state="session",
                 wrap=True,
             )
         scope = scope_value or None
@@ -2941,7 +2941,7 @@ def unit_intelligence() -> None:
         subtitle.caption(" · ".join(part for part in subtitle_parts if part))
         unit_metrics(overview)
         unit_activity(overview.activity)
-        unit_documentation(overview, assessments, period, scope)
+        unit_documentation(overview, assessments)
         unit_personnel(overview)
         with st.expander("About these figures"):
             for limitation in overview.limitations:
@@ -3084,7 +3084,12 @@ def occupational_history() -> None:
         return
     with st.container(key="occupational-history"):
         person = PEOPLE[person_id]
-        if ui.action(f"← {person.display_name}", "occupational-back"):
+        from_unit = st.session_state.get("occupational_origin") == "unit"
+        back_label = "← Unit Intelligence" if from_unit else f"← {person.display_name}"
+        if ui.action(back_label, "occupational-back"):
+            if from_unit:
+                st.switch_page(PAGES["unit"])
+                return
             open_history(person_id)
         ui.brand(person.display_name)
         ui.compact_line(f"{person.section} · {person.unit}", muted=True)
