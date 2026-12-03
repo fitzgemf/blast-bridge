@@ -76,16 +76,14 @@ def test_unit_metric_and_finding_labels(ui):
     assert tiles["activity"] == ("Approved events", "5", "3 distinct event days")
     assert tiles["priority"][2] == "Occupational pattern only — not medical"
     assert tiles["unknown_activity_count"][0] == "Unknown counts"
-    assert tiles["pending_drafts"][2] == (
-        "Currently pending (any date): 6 drafts · 2 possible shared events in period"
-    )
+    assert tiles["pending_drafts"][2] == "6 drafts · 2 possible shared events"
     assert "&lt;crew&gt;" in ui.summary_tile_html("Crew", "<crew>", "Recorded")
     singular = metrics.model_copy(
         update={"distinct_event_days": 1, "pending_drafts": 1, "possible_shared_events": 1}
     )
     qualifiers = {key: detail for key, _, _, detail in ui.unit_metric_tiles(singular)}
     assert qualifiers["activity"] == "1 distinct event day"
-    assert qualifiers["pending_drafts"].endswith("1 draft · 1 possible shared event in period")
+    assert qualifiers["pending_drafts"] == "1 draft · 1 possible shared event"
     finding = Finding(code="pending_drafts", title="Pending drafts", count=0, detail="Review")
     assert '<span class="bb-unit-finding-count empty">None found</span>' in (
         ui.unit_finding_summary_html(finding)

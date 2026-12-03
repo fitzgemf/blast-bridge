@@ -2854,14 +2854,23 @@ def unit_person_row(row: PersonnelRow) -> None:
         with st.container(
             key=f"unit-row-actions-{row.person_id}",
             horizontal=True,
+            wrap=False,
             horizontal_alignment="right",
             vertical_alignment="center",
             gap="xxsmall",
         ):
-            if st.button("Profile", key=f"unit-profile-{row.person_id}", type="tertiary"):
+            if st.button(
+                "Profile",
+                help="Open the person’s profile",
+                key=f"unit-profile-{row.person_id}",
+                type="tertiary",
+            ):
                 open_history(row.person_id)
             if st.button(
-                "Occupational history", key=f"unit-history-{row.person_id}", type="tertiary"
+                "History",
+                help="Open the person’s occupational history",
+                key=f"unit-history-{row.person_id}",
+                type="tertiary",
             ):
                 open_occupational_history(row.person_id)
 
@@ -2975,7 +2984,7 @@ def occupational_timeline(history: OccupationalHistory) -> None:
         weapon_rows = len({record.weapon_name for record in history.records})
         chart = (
             alt.Chart(alt.InlineData(values=values))
-            .mark_point(size=90, filled=True, strokeWidth=1.8, opacity=1)
+            .mark_point(size=120, filled=True, strokeWidth=2, opacity=1)
             .encode(
                 x=alt.X(
                     "date:T",

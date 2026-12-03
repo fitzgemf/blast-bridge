@@ -463,7 +463,11 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-occupational-history .bb-history-months {
   display:grid; gap:8px; margin:8px 0;}
 .st-key-occupational-history .bb-history-tiles {
-  grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));}
+  grid-template-columns:minmax(0,1.65fr) repeat(4,minmax(0,1fr));}
+@media (max-width:850px) {
+  .st-key-occupational-history .bb-history-tiles {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));}
+}
 :is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-tile {
   padding:12px; border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
   border-radius:5px; min-width:0; overflow-wrap:anywhere;}
@@ -539,7 +543,7 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-intelligence .bb-unit-finding-count.empty {
   background:transparent; color:var(--bb-muted); font-weight:400; padding-left:2px;}
 .st-key-unit-intelligence .bb-unit-finding-detail {color:var(--bb-muted); font-size:12px;}
-.st-key-unit-roster {--bb-unit-actions:148px; gap:0!important;}
+.st-key-unit-roster {--bb-unit-actions:104px; gap:0!important;}
 .st-key-unit-roster :is([class*="st-key-unit-person-"],.bb-unit-table-header) {
   display:grid; grid-template-columns:minmax(0,1fr) var(--bb-unit-actions);
   align-items:center; gap:8px; padding:5px 6px;}
@@ -551,9 +555,11 @@ input, textarea {background:var(--bb-surface)!important;}
   font-weight:650; font-size:11px; line-height:1.25;}
 .st-key-unit-roster .bb-unit-cells {
   display:grid; align-items:center; gap:8px;
-  grid-template-columns:minmax(0,1.55fr) minmax(0,.9fr) minmax(0,.85fr) minmax(0,.7fr)
-    minmax(0,.92fr) minmax(0,.62fr) minmax(0,1.35fr) minmax(0,.9fr);}
+  grid-template-columns:minmax(0,1.15fr) minmax(0,.8fr) minmax(0,1.25fr) 72px
+    77px 56px minmax(112px,1.3fr) minmax(0,.8fr);}
 .st-key-unit-roster .bb-unit-cells > * {min-width:0; overflow-wrap:anywhere;}
+.st-key-unit-roster :is(.bb-unit-table-header .bb-unit-cells > *, .bb-unit-num, .bb-unit-last) {
+  white-space:nowrap;}
 .st-key-unit-roster .bb-unit-data {font-size:12px; line-height:1.25;}
 .st-key-unit-roster .bb-unit-name strong {display:block; font:700 13px/1.25 Georgia,serif;}
 .st-key-unit-roster .bb-unit-name small {display:block; color:var(--bb-muted); font-size:10px;}
@@ -561,7 +567,8 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-roster .bb-unit-num {text-align:right; font-variant-numeric:tabular-nums;}
 .st-key-unit-roster .bb-unit-actions-heading {text-align:right;}
 .st-key-unit-roster [class*="st-key-unit-row-actions-"] {justify-content:flex-end; gap:2px;}
-.st-key-unit-roster [class*="st-key-unit-row-actions-"] button {font-size:11px;}
+.st-key-unit-roster [class*="st-key-unit-row-actions-"] button {
+  font-size:11px; white-space:nowrap;}
 .st-key-unit-roster .bb-unit-pill {
   display:inline-block; border-radius:9px; padding:2px 5px;
   background:var(--bb-subtle); color:var(--bb-muted); font-size:11px; line-height:1.2;}
@@ -571,8 +578,8 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-roster .bb-unit-pill.empty {background:transparent; padding:0;}
 @media (max-width:850px) {
   .st-key-unit-roster .bb-unit-cells {
-    grid-template-columns:minmax(0,1.45fr) minmax(0,.95fr) minmax(0,.75fr)
-      minmax(0,.62fr) minmax(0,1.35fr) minmax(0,.95fr);}
+    grid-template-columns:minmax(0,1.45fr) minmax(0,.95fr) 72px
+      56px minmax(112px,1.35fr) minmax(0,.95fr);}
   .st-key-unit-roster :is(.bb-unit-role,.bb-unit-last) {display:none;}
 }
 @media (max-width:580px) {
@@ -580,7 +587,7 @@ input, textarea {background:var(--bb-surface)!important;}
   .st-key-unit-roster .bb-unit-cells {gap:4px; grid-template-columns:repeat(5,minmax(0,1fr));}
   .st-key-unit-roster .bb-unit-section {display:none;}
   .st-key-unit-roster .bb-unit-name .bb-unit-section-narrow {display:block;}
-  .st-key-unit-roster [class*="st-key-unit-row-actions-"] button {white-space:normal;}
+  .st-key-unit-roster .bb-unit-table-header .bb-unit-cells > * {white-space:normal;}
 }
 .st-key-unit-intelligence :is(#unit-activity,#unit-personnel,#unit-documentation) {
   scroll-margin-top:80px;}
@@ -803,7 +810,7 @@ def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
     all_records = summary_tile_html(
         f"All approved records through {period_end:%d %b %Y}:", span, "not service coverage"
     )
-    return f'{all_records}<div class="bb-history-tiles">{content}</div>'
+    return f'<div class="bb-history-tiles">{all_records}{content}</div>'
 
 
 def occupational_months_html(months: Sequence[MonthCoverage]) -> str:
@@ -873,8 +880,8 @@ def unit_metric_tiles(metrics: UnitMetrics) -> tuple[tuple[str, str, str, str], 
             "pending_drafts",
             "Pending review",
             str(metrics.pending_drafts),
-            f"Currently pending (any date): {metrics.pending_drafts} {drafts} · "
-            f"{metrics.possible_shared_events} possible shared {shared} in period",
+            f"{metrics.pending_drafts} {drafts} · "
+            f"{metrics.possible_shared_events} possible shared {shared}",
         ),
     )
 
