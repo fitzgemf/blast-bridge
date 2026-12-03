@@ -2,6 +2,23 @@
 
 Five minutes, one laptop, fictional data only. Every step below has a recovery move.
 
+## One-minute demo: Unit Intelligence → Occupational History (December 2026)
+
+Works offline with no API key. Before you start: **Home → Demo / Advanced → Reset to demo state**
+(tick the confirmation), then open **Unit**. Browser zoom 110 %.
+
+| # | Time | Click | Say |
+|---|---|---|---|
+| 1 | 0:00 | **Unit** | "This is the unit view. Every number comes from approved records: 12 people, 11 approved events on 11 distinct days over the last 12 months. Months with no records say *No records*. That doesn't mean no training happened." |
+| 2 | 0:12 | **Documentation quality → Possible shared event → View details → Compare records** | "BlastBridge finds the gaps in the records. These two drafts look like the same range day. Here is the evidence map and the field-by-field comparison. Unknown stays Unknown, and a person decides." |
+| 3 | 0:25 | **Personnel overview → Reese Calder → History** | "Occupational pattern and medical follow-up are separate columns. Nobody is ranked. Here is one person's longitudinal history." |
+| 4 | 0:35 | Point at the tiles, timeline and month strip, then **Documentation limitations** | "Approved events, weapon systems, and five known plus two Unknown activity counts. Hollow rings are Unknown counts, and hatched months have no available records. The recorded span is not service coverage." |
+| 5 | 0:47 | **Export → Download PDF report**, then **Download JSON** | "A readable report and a versioned JSON export, both built from the same report object. That makes it easy to share with a records system or a clinician, without turning counts into dose or risk." |
+| 6 | 0:58 | (Close) | "BlastBridge has grown from AI-assisted intake into occupational record review and information sharing." |
+
+Reset again after rehearsing if you approved or edited anything. The dashboard, history and exports
+only read records; opening them never changes stored data.
+
 ## 30 minutes before
 
 1. Start the app in **presentation mode** from the repository root (Python 3.12 venv active):

@@ -31,12 +31,22 @@ All people and records in this prototype are fictional.
   **Review brief**. Numbered citations open the structured source evidence behind each statement.
 - **Evidence Intelligence:** possible duplicate records get field comparisons and an **Evidence map**.
   Reconstructions preserve conflicts and Unknowns and need a human decision before entering history.
+- **Unit Intelligence:** a unit or section view of approved records over a reporting period, with
+  recorded activity over time, documentation-quality findings that drill down to the records behind
+  them, and a personnel overview that keeps occupational patterns and medical follow-up separate.
+- **Occupational History and export:** a per-person longitudinal history that separates recorded
+  information, Unknown values and months without records, with a PDF report and versioned JSON
+  generated from the same report object.
 
 ## Screenshots
 
 | Home | Review event | Photo intake |
 | --- | --- | --- |
 | ![Home](docs/screenshots/home.png) | ![Review event](docs/screenshots/review-event.png) | ![Photo intake](docs/screenshots/photo-intake.png) |
+
+| Unit Intelligence | Occupational History |
+| --- | --- |
+| ![Unit Intelligence](docs/screenshots/unit-intelligence.png) | ![Occupational History](docs/screenshots/occupational-history.png) |
 
 | Review brief | Evidence map | Person follow-up |
 | --- | --- | --- |
@@ -80,6 +90,7 @@ Pass criteria are fixed in the scripts before running; failures are reported, no
 | `readiness.py`, `followup.py`, `symptoms.py` | Deterministic states and confirmed symptom guidance |
 | `patterns.py` | Occupational cadence comparison with the scenario reference |
 | `review_flow.py`, `store.py` | Save/approve fail-safe, revision protections and SQLite persistence |
+| `occupational_history.py`, `unit_overview.py`, `report_pdf.py` | Approved-record aggregation, versioned JSON and dependency-free PDF report |
 | `data/`, `examples/fictional/` | Versioned public references, fictional scenarios and replays |
 
 Module names after the first product row are relative to `src/blastbridge/product/`.
