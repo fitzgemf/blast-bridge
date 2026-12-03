@@ -119,6 +119,7 @@ def test_unit_page_is_visible_after_home_and_shares_the_unit_overview() -> None:
     assert {arg.arg: ast.literal_eval(arg.value) for arg in unit.keywords} == {
         "title": "Unit Intelligence",
         "url_path": "unit",
+        "icon": ":material/monitoring:",
     }
     dashboard = next(
         node

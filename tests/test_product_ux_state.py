@@ -75,14 +75,25 @@ def test_unit_metric_and_finding_labels(ui):
     tiles = {key: (title, count, detail) for key, title, count, detail in metric_tiles}
     assert tiles["activity"] == ("Approved events", "5", "3 distinct event days")
     assert tiles["priority"][2] == "Occupational pattern only — not medical"
+    assert tiles["unknown_activity_count"][0] == "Unknown counts"
     assert tiles["pending_drafts"][2] == (
         "Currently pending (any date): 6 drafts · 2 possible shared events in period"
     )
     assert "&lt;crew&gt;" in ui.summary_tile_html("Crew", "<crew>", "Recorded")
+    singular = metrics.model_copy(
+        update={"distinct_event_days": 1, "pending_drafts": 1, "possible_shared_events": 1}
+    )
+    qualifiers = {key: detail for key, _, _, detail in ui.unit_metric_tiles(singular)}
+    assert qualifiers["activity"] == "1 distinct event day"
+    assert qualifiers["pending_drafts"].endswith("1 draft · 1 possible shared event in period")
     finding = Finding(code="pending_drafts", title="Pending drafts", count=0, detail="Review")
-    assert ui.unit_finding_heading(finding) == "**Pending drafts** · None found"
+    assert '<span class="bb-unit-finding-count empty">None found</span>' in (
+        ui.unit_finding_summary_html(finding)
+    )
     with_matches = finding.model_copy(update={"count": 3})
-    assert ui.unit_finding_heading(with_matches) == "**Pending drafts** · 3"
+    html = ui.unit_finding_summary_html(with_matches)
+    assert '<span class="bb-unit-finding-count">3</span>' in html
+    assert '<div class="bb-unit-finding-detail">Review</div>' in html
 
 
 def test_unit_personnel_filters_keep_pattern_and_follow_up_separate(ui):
@@ -115,6 +126,25 @@ def test_unit_personnel_filters_keep_pattern_and_follow_up_separate(ui):
     assert ui.unit_person_matches(followup_row, "", "followup")
     assert ui.unit_person_matches(followup_row, "", "insufficient")
     assert ui.unit_person_matches(followup_row, "", "unknown")
+    elevated = ui.unit_person_cells_html(row)
+    assert "Atypical elevated cadence" in elevated
+    assert 'class="bb-unit-num">6 / 4' in elevated
+    insufficient = ui.unit_person_cells_html(followup_row)
+    assert "Insufficient history" in insufficient
+    assert 'class="bb-unit-pill urgent" title="Urgent medical evaluation recommended">Urgent' in (
+        insufficient
+    )
+    no_signal = row.model_copy(
+        update={
+            "name": "Avery <Kestrel>",
+            "pattern_status": PatternStatus.TYPICAL_RECORDED_PATTERN,
+            "followup_state": FollowUpState.NO_FOLLOWUP_RULE_TRIGGERED,
+        }
+    )
+    typical = ui.unit_person_cells_html(no_signal)
+    assert "Avery &lt;Kestrel&gt;" in typical
+    assert 'title="Typical recorded pattern">Typical' in typical
+    assert 'title="No rule-based follow-up signal">—' in typical
 
 
 def test_coverage_formats_human_month_labels_and_keeps_json_keys(ui):
@@ -127,10 +157,23 @@ def test_coverage_formats_human_month_labels_and_keeps_json_keys(ui):
         event_days=0,
         state="no_records_available",
     )
-    html = ui.occupational_months_html((month,))
+    recorded = month.model_copy(
+        update={
+            "month": "2025-10",
+            "start": date(2025, 10, 1),
+            "end": date(2025, 10, 31),
+            "partial": False,
+            "records": 1,
+            "event_days": 1,
+            "state": "records_available",
+        }
+    )
+    html = ui.occupational_months_html((recorded, month))
     assert "Nov 2025" in html
-    assert "Partial" in html
+    assert "Partial month" in html
+    assert "Records available" in html
     assert "No records available" in html
+    assert '<strong class="bb-history-month-count">1 record</strong>' in html
     assert month.model_dump(mode="json")["month"] == "2025-11"
 
 
