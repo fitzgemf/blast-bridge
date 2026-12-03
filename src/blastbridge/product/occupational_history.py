@@ -1,0 +1,272 @@
+"""Aggregate approved occupational records for the person view and exports."""
+
+import json
+import sqlite3
+from calendar import monthrange
+from collections import Counter
+from collections.abc import Iterator
+from datetime import date
+from typing import Final, Literal
+
+from pydantic import ConfigDict, Field
+
+from . import store
+from .evidence import participants
+from .models import EventStatus, HistoryEntry, ProductModel, provenance_text
+
+SCHEMA: Final = "blastbridge.occupational-history"
+SCHEMA_VERSION: Final = "1.0"
+
+type CoverageState = Literal["records_available", "no_records_available"]
+
+LIMITATIONS = (
+    "Exposure is not injury.",
+    "Unknown counts are never zero.",
+    "Absence of records is not absence of training.",
+    "First and last record dates do not establish service coverage.",
+    "Counts measure recorded physical launches only and do not measure dose, pressure, or risk.",
+)
+
+
+class ReportingPeriod(ProductModel):
+    start: date
+    end: date
+    months: int
+
+
+def trailing_period(end: date, months: int) -> ReportingPeriod:
+    """Include the analysis date and the preceding calendar months."""
+    if months not in (6, 12, 24):
+        raise ValueError("months must be 6, 12, or 24")
+    year, month = divmod(end.year * 12 + end.month - months, 12)
+    return ReportingPeriod(start=date(year, month + 1, 1), end=end, months=months)
+
+
+class MonthWindow(ProductModel):
+    month: str
+    start: date
+    end: date
+    partial: bool
+
+
+def month_windows(period: ReportingPeriod) -> Iterator[MonthWindow]:
+    """Yield calendar months clipped to the inclusive reporting dates."""
+    first = period.start.replace(day=1)
+    while first <= period.end:
+        last = first.replace(day=monthrange(first.year, first.month)[1])
+        start, end = max(first, period.start), min(last, period.end)
+        yield MonthWindow(
+            month=f"{first.year:04d}-{first.month:02d}",
+            start=start,
+            end=end,
+            partial=start != first or end != last,
+        )
+        if last >= period.end:
+            break
+        year, month = divmod(first.year * 12 + first.month, 12)
+        first = date(year, month + 1, 1)
+
+
+class MonthCoverage(MonthWindow):
+    records: int
+    event_days: int
+    state: CoverageState
+
+
+class HistoryPerson(ProductModel):
+    person_id: str
+    display_name: str
+    callsign: str
+    unit: str
+    section: str
+    home_position: str
+
+
+class HistoryRecord(HistoryEntry):
+    count_known: bool
+    provenance: str
+    evidence_refs: tuple[str, ...]
+
+
+class HistorySummary(ProductModel):
+    approved_events: int
+    distinct_event_days: int
+    first_record_date: date | None
+    last_record_date: date | None
+    all_recorded_first_date: date | None
+    all_recorded_last_date: date | None
+    weapon_systems: dict[str, int]
+    roles: dict[str, int]
+    known_count_records: int
+    unknown_count_records: int
+    known_launches_total: int
+    sources: dict[str, int]
+
+
+class ExcludedRecords(ProductModel):
+    drafts: int
+    rejected: int
+    records_outside_period: int
+
+
+class MissingItem(ProductModel):
+    code: str
+    text: str
+    event_ids: tuple[str, ...] = ()
+
+
+class OccupationalHistory(ProductModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    schema_id: Literal["blastbridge.occupational-history"] = Field(SCHEMA, alias="schema")
+    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    generated_on: date
+    period: ReportingPeriod
+    person: HistoryPerson
+    records: tuple[HistoryRecord, ...]
+    summary: HistorySummary
+    months: tuple[MonthCoverage, ...]
+    excluded: ExcludedRecords
+    missing_information: tuple[MissingItem, ...]
+    limitations: tuple[str, ...]
+
+
+def _participation_record(conn: sqlite3.Connection, entry: HistoryEntry) -> HistoryRecord:
+    event = store.get_event(conn, entry.event_id)
+    return HistoryRecord(
+        **entry.model_dump(),
+        count_known=entry.physical_event_count is not None,
+        provenance=provenance_text(entry.intake_source, EventStatus.APPROVED),
+        evidence_refs=(entry.event_id, *(event.reconstructed_from or ())),
+    )
+
+
+def _month_coverage(window: MonthWindow, records: tuple[HistoryRecord, ...]) -> MonthCoverage:
+    days = [
+        record.event_date for record in records if window.start <= record.event_date <= window.end
+    ]
+    return MonthCoverage(
+        month=window.month,
+        start=window.start,
+        end=window.end,
+        partial=window.partial,
+        records=len(days),
+        event_days=len(set(days)),
+        state="records_available" if days else "no_records_available",
+    )
+
+
+def _excluded_ids(conn: sqlite3.Connection, person_id: str, status: EventStatus) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            event.event_id
+            for event in store.list_events(conn, status, limit=-1)
+            if person_id in participants(event)
+        )
+    )
+
+
+def build_person_history(
+    conn: sqlite3.Connection, person_id: str, *, period: ReportingPeriod, generated_on: date
+) -> OccupationalHistory:
+    """Build a deterministic history of approved participation within the period."""
+    person = store.get_person(conn, person_id)
+    if person is None:
+        raise store.StoreError(f"unknown person {person_id}")
+    history = sorted(
+        store.member_history(conn, person_id), key=lambda entry: (entry.event_date, entry.event_id)
+    )
+    records = tuple(
+        _participation_record(conn, entry)
+        for entry in history
+        if period.start <= entry.event_date <= period.end
+    )
+    recorded_days = [entry.event_date for entry in history if entry.event_date <= period.end]
+    known_counts = [
+        record.physical_event_count for record in records if record.physical_event_count is not None
+    ]
+    roles = Counter(
+        record.participation_role.value.replace("_", " ").capitalize() for record in records
+    )
+    summary = HistorySummary(
+        approved_events=len({record.event_id for record in records}),
+        distinct_event_days=len({record.event_date for record in records}),
+        first_record_date=records[0].event_date if records else None,
+        last_record_date=records[-1].event_date if records else None,
+        all_recorded_first_date=recorded_days[0] if recorded_days else None,
+        all_recorded_last_date=recorded_days[-1] if recorded_days else None,
+        weapon_systems=dict(sorted(Counter(record.weapon_name for record in records).items())),
+        roles=dict(sorted(roles.items())),
+        known_count_records=len(known_counts),
+        unknown_count_records=len(records) - len(known_counts),
+        known_launches_total=sum(known_counts),
+        sources=dict(sorted(Counter(record.intake_source.value for record in records).items())),
+    )
+    months = tuple(_month_coverage(window, records) for window in month_windows(period))
+    drafts = _excluded_ids(conn, person_id, EventStatus.DRAFT)
+    rejected = _excluded_ids(conn, person_id, EventStatus.REJECTED)
+    missing_months = ", ".join(month.month for month in months if not month.records)
+    missing = []
+    unknown_ids = tuple(record.event_id for record in records if not record.count_known)
+    location_ids = tuple(record.event_id for record in records if record.location_unit is None)
+    if unknown_ids:
+        missing.append(
+            MissingItem(
+                code="unknown_activity_count",
+                text="Physical launch count is unknown for these records.",
+                event_ids=unknown_ids,
+            )
+        )
+    if location_ids:
+        missing.append(
+            MissingItem(
+                code="location_not_recorded",
+                text="Location was not recorded for these records.",
+                event_ids=location_ids,
+            )
+        )
+    if missing_months:
+        missing.append(
+            MissingItem(
+                code="months_without_records",
+                text=f"No approved records available for {missing_months}.",
+            )
+        )
+    if drafts:
+        missing.append(
+            MissingItem(
+                code="pending_drafts", text="Drafts are awaiting human review.", event_ids=drafts
+            )
+        )
+    return OccupationalHistory(
+        generated_on=generated_on,
+        period=period,
+        person=HistoryPerson(
+            person_id=person.person_id,
+            display_name=person.display_name,
+            callsign=person.callsign,
+            unit=person.unit,
+            section=person.section,
+            home_position=person.home_position.label,
+        ),
+        records=records,
+        summary=summary,
+        months=months,
+        excluded=ExcludedRecords(
+            drafts=len(drafts),
+            rejected=len(rejected),
+            records_outside_period=len(history) - len(records),
+        ),
+        missing_information=tuple(missing),
+        limitations=(
+            *LIMITATIONS,
+            f"Approved records only; {len(drafts)} draft and {len(rejected)} rejected "
+            "records naming this person are excluded.",
+        ),
+    )
+
+
+def history_json(history: OccupationalHistory) -> str:
+    """Serialize the same history used by the person view."""
+    data = history.model_dump(mode="json")
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
