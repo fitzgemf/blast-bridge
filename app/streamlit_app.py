@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import uuid4
 
+import altair as alt
 import streamlit as st
 import ui
 from pydantic import ValidationError
@@ -100,6 +101,12 @@ from blastbridge.product.models import (
     TrainingEventDraft,
     provenance_text,
 )
+from blastbridge.product.occupational_history import (
+    OccupationalHistory,
+    build_person_history,
+    history_json,
+    trailing_period,
+)
 from blastbridge.product.patterns import (
     CONTEXT_NOTE,
     DIFFERING_HEADING,
@@ -121,6 +128,7 @@ from blastbridge.product.readiness import (
     ReadinessStatus,
     assess_readiness,
 )
+from blastbridge.product.report_pdf import render_history_pdf
 from blastbridge.product.review_flow import (
     APPROVED_STATUS,
     DRAFT_STATUS,
@@ -473,6 +481,11 @@ def open_history(person_id: str) -> None:
     st.session_state["person_day_picked"] = False
     st.session_state["person_month"] = ANALYSIS_AS_OF.replace(day=1)
     st.switch_page(PAGES["person"])
+
+
+def open_occupational_history(person_id: str) -> None:
+    st.session_state["occupational_person_id"] = person_id
+    st.switch_page(PAGES["occupational"])
 
 
 # ---- pages --------------------------------------------------------------------------------------
@@ -2599,6 +2612,159 @@ def people_list() -> None:
     history()
 
 
+def occupational_timeline(history: OccupationalHistory) -> None:
+    st.markdown("### Activity timeline")
+    if history.records:
+        values = [
+            {
+                "date": f"{record.event_date}T00:00:00",
+                "weapon": record.weapon_name,
+                "event": record.event_id,
+                "role": label(record.participation_role),
+                "crew": record.crew_name,
+                "count": count_text(record.physical_event_count),
+                "known": record.count_known,
+                "provenance": record.provenance,
+            }
+            for record in history.records
+        ]
+        domain = [
+            alt.DateTime(year=day.year, month=day.month, date=day.day)
+            for day in (history.period.start, history.period.end)
+        ]
+        chart = (
+            alt.Chart(alt.InlineData(values=values))
+            .mark_point(size=66, filled=True, stroke="#663845", strokeWidth=1.7, opacity=1)
+            .encode(
+                x=alt.X(
+                    "date:T",
+                    title=None,
+                    scale=alt.Scale(domain=domain, nice=False),
+                    axis=alt.Axis(format="%b %Y", tickCount=6, grid=False),
+                ),
+                y=alt.Y("weapon:N", title=None, axis=alt.Axis(ticks=False, labelLimit=140)),
+                fill=alt.condition("datum.known", alt.value("#663845"), alt.value("white")),
+                order=alt.Order("known:N", sort="descending"),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date", format="%d %b %Y"),
+                    alt.Tooltip("event:N", title="Event"),
+                    alt.Tooltip("role:N", title="Role"),
+                    alt.Tooltip("crew:N", title="Crew"),
+                    alt.Tooltip("count:N", title="Count"),
+                    alt.Tooltip("provenance:N", title="Provenance"),
+                ],
+            )
+            .properties(height=alt.Step(38))
+            .configure_view(stroke=None)
+            .configure_axis(labelColor="#66707A", domainColor="#D9DEE2", tickColor="#D9DEE2")
+        )
+        st.altair_chart(
+            chart,
+            width="stretch",
+            theme=None,
+            key="occupational-timeline",
+            alt="Approved occupational records by date and weapon system",
+        )
+        st.caption("Filled marks indicate known counts. Open rings indicate Unknown counts.")
+    st.markdown(ui.occupational_months_html(history.months), unsafe_allow_html=True)
+    st.caption(
+        "No records available is not evidence of no training. "
+        "First and last records do not establish service coverage."
+    )
+
+
+def occupational_documentation(history: OccupationalHistory) -> None:
+    with st.container(key="occupational-documentation", border=True):
+        st.markdown("### Documentation limitations")
+        for item in history.missing_information:
+            ui.compact_line(item.text)
+            if item.event_ids:
+                with st.container(key=f"occupational-evidence-{item.code}", horizontal=True):
+                    for event_id in item.event_ids:
+                        if st.button(event_id, key=f"occupational-{item.code}-{event_id}"):
+                            open_review(event_id)
+        excluded = history.excluded
+        st.caption(
+            f"{excluded.drafts} drafts awaiting review · "
+            f"{excluded.rejected} rejected records, not part of history"
+        )
+        with st.expander("Report limitations"):
+            for limitation in history.limitations:
+                ui.compact_line(limitation)
+
+
+def occupational_records(history: OccupationalHistory) -> None:
+    st.markdown("### Records")
+    if not history.records:
+        st.caption("No approved records available in this reporting period.")
+    for record in reversed(history.records):
+        with st.container(key=f"occupational-record-{record.event_id}"):
+            details, action = st.columns([4, 1], vertical_alignment="center")
+            with details:
+                ui.compact_line(
+                    f"{record.event_date:%d %b %Y} · {record.weapon_name} · "
+                    f"{label(record.participation_role)} ({record.crew_name}) · "
+                    f"{count_text(record.physical_event_count)}"
+                )
+                ui.compact_line(
+                    f"{record.provenance} · Evidence {', '.join(record.evidence_refs)}", muted=True
+                )
+            with action:
+                if st.button("Open record", key=f"occupational-open-{record.event_id}"):
+                    open_review(record.event_id)
+
+
+def occupational_history() -> None:
+    person_id = st.session_state.get("occupational_person_id")
+    if person_id not in PEOPLE:
+        st.caption("Choose a person to view their occupational history.")
+        st.page_link(PAGES["history"], label="People")
+        return
+    with st.container(key="occupational-history"):
+        person = PEOPLE[person_id]
+        if ui.action(f"← {person.display_name}", "occupational-back"):
+            open_history(person_id)
+        ui.brand(person.display_name)
+        ui.compact_line(f"{person.section} · {person.unit}", muted=True)
+        st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
+        months = st.segmented_control(
+            "Reporting period",
+            (6, 12, 24),
+            default=12,
+            format_func=lambda value: f"{value} months",
+            key="occupational-months",
+            required=True,
+        )
+        period = trailing_period(ANALYSIS_AS_OF, months)
+        history = build_person_history(CONN, person_id, period=period, generated_on=date.today())
+        st.markdown(ui.occupational_summary_html(history.summary), unsafe_allow_html=True)
+        occupational_timeline(history)
+        occupational_documentation(history)
+        occupational_records(history)
+
+        st.markdown("### Export")
+        filename = f"blastbridge-occupational-history-{person_id}-{history.period.end}"
+        with st.container(horizontal=True):
+            st.download_button(
+                "Download PDF report",
+                data=render_history_pdf(history),
+                file_name=f"{filename}.pdf",
+                mime="application/pdf",
+                on_click="ignore",
+            )
+            st.download_button(
+                "Download JSON",
+                data=history_json(history),
+                file_name=f"{filename}.json",
+                mime="application/json",
+                on_click="ignore",
+            )
+        st.caption(
+            "Both downloads use the history shown on this page. "
+            f"JSON schema {history.schema_id} v{history.schema_version}."
+        )
+
+
 def history() -> None:
     chosen = st.session_state.pop("history_person_id", None)
     if chosen:
@@ -2653,6 +2819,8 @@ def history() -> None:
         ui.brand(p.display_name)
         st.caption(f"{p.section} · {p.unit}")
         st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
+        if st.button("Occupational history", key="person-occupational-history"):
+            open_occupational_history(person_id)
     status = assessment.overall_readiness_status
     if status is ReadinessStatus.ROUTINE_MONITORING:
         st.caption(status.label)
@@ -2863,6 +3031,12 @@ PAGES = {
     "dashboard": st.Page(dashboard, title="Home", icon=":material/calendar_month:", default=True),
     "history": st.Page(people_list, title="People", icon=":material/groups:", url_path="history"),
     "person": st.Page(history, title="Person", url_path="person", visibility="hidden"),
+    "occupational": st.Page(
+        occupational_history,
+        title="Occupational history",
+        url_path="occupational-history",
+        visibility="hidden",
+    ),
     "inbox": st.Page(inbox, title="Review", icon=":material/inbox:"),
     "new": st.Page(
         new_event, title="Log training event", icon=":material/add_circle:", visibility="hidden"

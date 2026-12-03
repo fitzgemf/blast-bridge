@@ -18,6 +18,7 @@ from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
 from blastbridge.product.models import CrewPosition
+from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
 from blastbridge.product.readiness import ReadinessStatus
 
 CSS = """
@@ -451,6 +452,37 @@ input, textarea {background:var(--bb-surface)!important;}
   .bb-source-fields {grid-template-columns:minmax(0,1fr); gap:4px;}
   .bb-source-fields dd {margin-bottom:8px;}
 }
+/* Occupational history */
+.st-key-occupational-history {
+  padding:16px 20px; border:1px solid var(--bb-line); border-radius:8px;
+  background:var(--bb-surface);}
+.st-key-occupational-history .bb-history-tiles,
+.st-key-occupational-history .bb-history-months {
+  display:grid; gap:8px; margin:8px 0;}
+.st-key-occupational-history .bb-history-tiles {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));}
+.st-key-occupational-history .bb-history-tile {
+  padding:12px; border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:5px; min-width:0; overflow-wrap:anywhere;}
+.st-key-occupational-history .bb-history-value {
+  font:16px/1.35 Georgia,serif; margin-top:4px;}
+.st-key-occupational-history .bb-history-detail {
+  font-size:12px; color:var(--bb-muted); margin-top:4px;}
+.st-key-occupational-history .bb-history-months {
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,106px),1fr));}
+.st-key-occupational-history .bb-history-month {
+  padding:7px 8px; border:1px solid var(--bb-line); border-radius:4px;
+  background:var(--bb-subtle); font-size:12px;}
+.st-key-occupational-history .bb-history-month.empty {
+  background:repeating-linear-gradient(
+    135deg,var(--bb-surface) 0 5px,var(--bb-page) 5px 6px);}
+.st-key-occupational-history .bb-history-month strong {display:block; font-size:13px;}
+.st-key-occupational-history [class*="st-key-occupational-record-"] {
+  border-top:1px solid var(--bb-line); padding-top:8px;}
+.st-key-occupational-history [class*="st-key-occupational-record-"] .bb-compact {
+  font-family:Georgia,serif;}
+.st-key-occupational-history [class*="st-key-occupational-evidence-"] button {
+  min-height:28px; padding:1px 8px; color:var(--bb-muted);}
 </style>
 """
 
@@ -626,10 +658,59 @@ def navigation_section(page_key: str) -> str | None:
         "new": "dashboard",
         "history": "history",
         "person": "history",
+        "occupational": "history",
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
     }.get(page_key)
+
+
+def occupational_summary_html(summary: HistorySummary) -> str:
+    """Format the approved-record summary as a responsive row of tiles."""
+    first, last = summary.all_recorded_first_date, summary.all_recorded_last_date
+    span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
+    weapons = " · ".join(summary.weapon_systems) or "None recorded"
+    sources = " · ".join(
+        f"{source.replace('_', ' ').capitalize()} ({count})"
+        for source, count in summary.sources.items()
+    )
+    tiles = (
+        ("Recorded span", span, "First and last approved record · not service coverage"),
+        (
+            "Approved events",
+            str(summary.approved_events),
+            f"{summary.distinct_event_days} distinct event days",
+        ),
+        ("Weapon systems", weapons, ""),
+        (
+            "Activity counts",
+            f"{summary.known_count_records} known · {summary.unknown_count_records} Unknown",
+            "",
+        ),
+        ("Evidence sources", sources or "None recorded", ""),
+    )
+    content = "".join(
+        f'<div class="bb-history-tile"><div class="bb-label">{escape(label)}</div>'
+        f'<div class="bb-history-value">{escape(one_line(value))}</div>'
+        f'<div class="bb-history-detail">{escape(detail)}</div></div>'
+        for label, value, detail in tiles
+    )
+    return f'<div class="bb-history-tiles">{content}</div>'
+
+
+def occupational_months_html(months: Sequence[MonthCoverage]) -> str:
+    """Format calendar coverage with labels that convey status without color."""
+    cells = []
+    for month in months:
+        available = month.state == "records_available"
+        css = "bb-history-month" if available else "bb-history-month empty"
+        count = f"{month.records} {'record' if month.records == 1 else 'records'}"
+        state = count if available else "No records available"
+        partial = ' <span class="bb-history-detail">Partial</span>' if month.partial else ""
+        cells.append(
+            f'<div class="{css}"><strong>{month.start:%b %Y}{partial}</strong>{state}</div>'
+        )
+    return f'<div class="bb-history-months">{"".join(cells)}</div>'
 
 
 def review_badge(count: int) -> str:
