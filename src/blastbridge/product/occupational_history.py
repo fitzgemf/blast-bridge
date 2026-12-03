@@ -26,6 +26,7 @@ LIMITATIONS = (
     "First and last record dates do not establish service coverage.",
     "Counts measure recorded physical launches only and do not measure dose, pressure, or risk.",
 )
+_MONTH_ABBREVIATIONS = tuple("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())
 
 
 class ReportingPeriod(ProductModel):
@@ -47,6 +48,10 @@ class MonthWindow(ProductModel):
     start: date
     end: date
     partial: bool
+
+    @property
+    def label(self) -> str:
+        return f"{_MONTH_ABBREVIATIONS[self.start.month - 1]} {self.start.year}"
 
 
 def month_windows(period: ReportingPeriod) -> Iterator[MonthWindow]:
@@ -205,7 +210,7 @@ def build_person_history(
     months = tuple(_month_coverage(window, records) for window in month_windows(period))
     drafts = _excluded_ids(conn, person_id, EventStatus.DRAFT)
     rejected = _excluded_ids(conn, person_id, EventStatus.REJECTED)
-    missing_months = ", ".join(month.month for month in months if not month.records)
+    missing_months = ", ".join(month.label for month in months if not month.records)
     missing = []
     unknown_ids = tuple(record.event_id for record in records if not record.count_known)
     location_ids = tuple(record.event_id for record in records if record.location_unit is None)

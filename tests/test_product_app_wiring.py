@@ -90,3 +90,39 @@ def test_occupational_downloads_share_the_displayed_history() -> None:
         "history_json(history)",
     ]
     assert "ui.occupational_summary_html(history.summary)" in ast.unparse(page)
+
+
+def test_unit_page_is_visible_after_home_and_shares_the_unit_overview() -> None:
+    source = (ROOT / "app/streamlit_app.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    pages = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "PAGES" for target in node.targets)
+    )
+    assert isinstance(pages, ast.Dict)
+    assert [ast.literal_eval(key) for key in pages.keys if key is not None][:3] == [
+        "dashboard",
+        "unit",
+        "history",
+    ]
+    home, unit = pages.values[:2]
+    assert isinstance(home, ast.Call)
+    assert any(arg.arg == "default" and ast.literal_eval(arg.value) for arg in home.keywords)
+    assert isinstance(unit, ast.Call)
+    assert ast.unparse(unit.func) == "st.Page"
+    assert ast.unparse(unit.args[0]) == "unit_intelligence"
+    assert {arg.arg: ast.literal_eval(arg.value) for arg in unit.keywords} == {
+        "title": "Unit Intelligence",
+        "url_path": "unit",
+    }
+    dashboard = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "unit_intelligence"
+    )
+    calls = [ast.unparse(node.func) for node in ast.walk(dashboard) if isinstance(node, ast.Call)]
+    assert calls.count("build_unit_overview") == 1
+    assert "all_readiness" in calls
+    assert "trailing_period" in calls

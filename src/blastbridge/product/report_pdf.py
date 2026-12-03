@@ -10,7 +10,7 @@ from .occupational_history import MonthCoverage, OccupationalHistory
 _LEFT = 42
 _RIGHT = 570
 _BOTTOM = 66
-_TABLE_WIDTHS = (64, 90, 70, 64, 48, 112, 80)
+_TABLE_WIDTHS = (64, 90, 70, 52, 60, 112, 80)
 _TABLE_LABELS = ("Date", "Weapon", "Role", "Crew", "Count", "Provenance", "Evidence refs")
 
 
@@ -99,7 +99,7 @@ class _Layout:
                 paint = "B" if available else "S"
                 rect = f"{x} {self.y - 24} 62 32 re"
                 self.add(f"q 0.9 g 0.62 G 0.5 w {rect} {paint} Q\n".encode("ascii"))
-                label = f"{month.month}{'*' if month.partial else ''}"
+                label = f"{month.label}{'*' if month.partial else ''}"
                 self.add(_text(label, x + 4, self.y - 3, 8, bold=True))
                 state = f"{month.records} recorded" if available else "no records"
                 self.add(_text(state, x + 4, self.y - 15, 8))

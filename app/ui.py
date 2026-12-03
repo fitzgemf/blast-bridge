@@ -17,9 +17,12 @@ from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
+from blastbridge.product.followup import FollowUpState
 from blastbridge.product.models import CrewPosition
 from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
+from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
+from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 CSS = """
 <style>
@@ -453,7 +456,7 @@ input, textarea {background:var(--bb-surface)!important;}
   .bb-source-fields dd {margin-bottom:8px;}
 }
 /* Occupational history */
-.st-key-occupational-history {
+:is(.st-key-occupational-history,.st-key-unit-intelligence) {
   padding:16px 20px; border:1px solid var(--bb-line); border-radius:8px;
   background:var(--bb-surface);}
 .st-key-occupational-history .bb-history-tiles,
@@ -461,12 +464,12 @@ input, textarea {background:var(--bb-surface)!important;}
   display:grid; gap:8px; margin:8px 0;}
 .st-key-occupational-history .bb-history-tiles {
   grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));}
-.st-key-occupational-history .bb-history-tile {
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-tile {
   padding:12px; border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
   border-radius:5px; min-width:0; overflow-wrap:anywhere;}
-.st-key-occupational-history .bb-history-value {
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-value {
   font:16px/1.35 Georgia,serif; margin-top:4px;}
-.st-key-occupational-history .bb-history-detail {
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-detail {
   font-size:12px; color:var(--bb-muted); margin-top:4px;}
 .st-key-occupational-history .bb-history-months {
   grid-template-columns:repeat(auto-fill,minmax(min(100%,106px),1fr));}
@@ -483,6 +486,28 @@ input, textarea {background:var(--bb-surface)!important;}
   font-family:Georgia,serif;}
 .st-key-occupational-history [class*="st-key-occupational-evidence-"] button {
   min-height:28px; padding:1px 8px; color:var(--bb-muted);}
+/* Unit intelligence */
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] {
+  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:5px; padding:8px 10px; gap:2px;}
+.st-key-unit-intelligence .bb-history-tile {border:0; padding:0;}
+.st-key-unit-intelligence .bb-history-tile .bb-label {min-height:2.6em;}
+.st-key-unit-intelligence .bb-history-tile .bb-history-value {font-size:27px;}
+.st-key-unit-intelligence .bb-history-detail {min-height:2.6em;}
+.st-key-unit-intelligence .bb-unit-view,
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] button {
+  color:var(--bb-accent); font-size:12px; padding:0; min-height:26px;}
+.st-key-unit-intelligence [class*="st-key-unit-person-"],
+.st-key-unit-intelligence [class*="st-key-unit-event-"],
+.st-key-unit-intelligence [class*="st-key-unit-documentation-"] {
+  border-top:1px solid var(--bb-line); padding:8px 0;}
+.st-key-unit-intelligence [class*="st-key-unit-person-"] .bb-compact {
+  font-family:Georgia,serif;}
+.st-key-unit-intelligence .bb-pill.review {color:#663e75;}
+.st-key-unit-intelligence .bb-pill.medical {color:var(--bb-followup);}
+.st-key-unit-intelligence .bb-pill.urgent {color:var(--bb-urgent);}
+.st-key-unit-intelligence :is(#unit-activity,#unit-personnel,#unit-documentation) {
+  scroll-margin-top:80px;}
 </style>
 """
 
@@ -655,6 +680,7 @@ def intake_result_for_mode(
 def navigation_section(page_key: str) -> str | None:
     return {
         "dashboard": "dashboard",
+        "unit": "unit",
         "new": "dashboard",
         "history": "history",
         "person": "history",
@@ -663,6 +689,15 @@ def navigation_section(page_key: str) -> str | None:
         "inbox": "inbox",
         "review": "inbox",
     }.get(page_key)
+
+
+def summary_tile_html(label: str, value: str, detail: str) -> str:
+    """Render a tile using escaped labels and values."""
+    return (
+        f'<div class="bb-history-tile"><div class="bb-label">{escape(label)}</div>'
+        f'<div class="bb-history-value">{escape(one_line(value))}</div>'
+        f'<div class="bb-history-detail">{escape(detail)}</div></div>'
+    )
 
 
 def occupational_summary_html(summary: HistorySummary) -> str:
@@ -689,12 +724,7 @@ def occupational_summary_html(summary: HistorySummary) -> str:
         ),
         ("Evidence sources", sources or "None recorded", ""),
     )
-    content = "".join(
-        f'<div class="bb-history-tile"><div class="bb-label">{escape(label)}</div>'
-        f'<div class="bb-history-value">{escape(one_line(value))}</div>'
-        f'<div class="bb-history-detail">{escape(detail)}</div></div>'
-        for label, value, detail in tiles
-    )
+    content = "".join(summary_tile_html(*tile) for tile in tiles)
     return f'<div class="bb-history-tiles">{content}</div>'
 
 
@@ -707,10 +737,73 @@ def occupational_months_html(months: Sequence[MonthCoverage]) -> str:
         count = f"{month.records} {'record' if month.records == 1 else 'records'}"
         state = count if available else "No records available"
         partial = ' <span class="bb-history-detail">Partial</span>' if month.partial else ""
-        cells.append(
-            f'<div class="{css}"><strong>{month.start:%b %Y}{partial}</strong>{state}</div>'
-        )
+        cells.append(f'<div class="{css}"><strong>{month.label}{partial}</strong>{state}</div>')
     return f'<div class="bb-history-months">{"".join(cells)}</div>'
+
+
+UNIT_PERSONNEL_FILTERS = {
+    "all": "All",
+    "priority": "Occupational review priority",
+    "followup": "Follow-up suggested/urgent",
+    "insufficient": "Insufficient history",
+    "unknown": "Unknown counts",
+}
+
+
+def unit_metric_tiles(metrics: UnitMetrics) -> tuple[tuple[str, str, str, str], ...]:
+    """Format each unit metric with its drill-down destination."""
+    return (
+        ("all", "Personnel in scope", str(metrics.personnel), "Roster members"),
+        (
+            "activity",
+            "Approved events",
+            str(metrics.approved_events),
+            f"{metrics.distinct_event_days} distinct event days",
+        ),
+        (
+            "priority",
+            "Occupational review priority",
+            str(metrics.review_priority),
+            "Occupational pattern only — not medical",
+        ),
+        (
+            "unknown_activity_count",
+            "Records with Unknown counts",
+            str(metrics.unknown_count_records),
+            "Approved events with a crew count missing",
+        ),
+        (
+            "pending_drafts",
+            "Pending review",
+            str(metrics.pending_drafts),
+            f"{metrics.pending_drafts} drafts · {metrics.possible_shared_events} "
+            "possible shared events",
+        ),
+    )
+
+
+def unit_finding_heading(finding: Finding) -> str:
+    """Keep the finding title visible even when it has no matches."""
+    count = str(finding.count) if finding.count else "None found"
+    return f"**{markdown_text(finding.title)}** · {count}"
+
+
+def unit_person_matches(row: PersonnelRow, query: str, selection: str) -> bool:
+    """Filter without changing roster order or combining occupational and follow-up states."""
+    text = f"{row.name} {row.callsign} {row.section} {row.home_position}".casefold()
+    if query.strip().casefold() not in text:
+        return False
+    return {
+        "all": True,
+        "priority": row.pattern_status is PatternStatus.ATYPICAL_ELEVATED_ACTIVITY,
+        "followup": row.followup_state
+        in (
+            FollowUpState.FOLLOW_UP_SUGGESTED,
+            FollowUpState.URGENT_EVALUATION_RECOMMENDED,
+        ),
+        "insufficient": row.pattern_status in (None, PatternStatus.PATTERN_NOT_AVAILABLE),
+        "unknown": row.unknown_count_records > 0,
+    }[selection]
 
 
 def review_badge(count: int) -> str:
@@ -730,9 +823,9 @@ def navigation(pages: dict, current_page: str, pending_count: int) -> None:
     active = navigation_section(current_page)
     with st.container(key="app-nav"):
         for column, key, title in zip(
-            st.columns(3),
-            ("dashboard", "history", "inbox"),
-            ("Home", "People", review_badge(pending_count)),
+            st.columns(4),
+            ("dashboard", "unit", "history", "inbox"),
+            ("Home", "Unit", "People", review_badge(pending_count)),
             strict=True,
         ):
             with column:

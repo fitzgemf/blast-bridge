@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime
@@ -62,9 +63,13 @@ from blastbridge.product.calendar_view import (
 )
 from blastbridge.product.evidence import (
     Comparison,
+    EvidenceReconstructionProposal,
+    SharedEventCandidate,
     can_create_draft,
     compare_sources,
     creation_block_reason,
+    participants,
+    possible_shared_events,
     resolve,
     to_draft,
 )
@@ -145,6 +150,14 @@ from blastbridge.product.symptoms import (
     SymptomReportDraft,
     SymptomSource,
     TemporalRelationship,
+)
+from blastbridge.product.unit_overview import (
+    Finding,
+    MonthActivity,
+    PersonnelRow,
+    UnitOverview,
+    build_unit_overview,
+    sections,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -843,6 +856,33 @@ def evidence_field_label(field: str, label_text: str) -> str:
     return "Participant crew / position" if field.startswith("member:") else label_text
 
 
+def render_source_comparison(
+    comparison: Comparison,
+    candidate: SharedEventCandidate | None,
+    proposal: EvidenceReconstructionProposal | None,
+    names: Mapping[str, str],
+    weapon_names: Mapping[str, str],
+) -> None:
+    st.subheader("Evidence map")
+    st.mermaid_chart(
+        evidence_map(comparison, proposal, candidate, names),
+        alt="Source records, shared participants and evidence leading to human review.",
+    )
+    st.dataframe(
+        [
+            {
+                "Field": evidence_field_label(row.field, row.label),
+                "Range record A": ui.evidence_display(row.field, row.value_a, weapon_names),
+                "Range record B": ui.evidence_display(row.field, row.value_b, weapon_names),
+                "State": row.state.replace("_", " ").capitalize(),
+            }
+            for row in comparison.rows
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
 def analyst_evidence_panels(run: AnalystRun, scope: str) -> None:
     s = st.session_state
     comparisons = s.setdefault("evidence_comparisons", {})
@@ -893,30 +933,8 @@ def analyst_evidence_panels(run: AnalystRun, scope: str) -> None:
                         UIAction("OPEN_SOURCE_RECORD", event_id=source.event_id, evidence_key=key),
                         None,
                     )
-            st.subheader("Evidence map")
-            st.mermaid_chart(
-                evidence_map(
-                    comparison,
-                    s.get("reconstructions", {}).get(key),
-                    candidate,
-                    {person_id: person.display_name for person_id, person in PEOPLE.items()},
-                ),
-                alt="Source records, shared participants and evidence leading to human review.",
-            )
-            st.dataframe(
-                [
-                    {
-                        "Field": evidence_field_label(row.field, row.label),
-                        "Range record A": ui.evidence_display(row.field, row.value_a, weapon_names),
-                        "Range record B": ui.evidence_display(row.field, row.value_b, weapon_names),
-                        "State": row.state.replace("_", " ").capitalize(),
-                    }
-                    for row in comparison.rows
-                ],
-                hide_index=True,
-                width="stretch",
-            )
             proposal = s.get("reconstructions", {}).get(key)
+            render_source_comparison(comparison, candidate, proposal, names, weapon_names)
             if proposal is None:
                 continue
             st.write("**Session reconstruction proposal**")
@@ -2606,6 +2624,337 @@ def inbox() -> None:
             guidance_resources()
 
 
+def select_unit_metric(target: str, finding_codes: tuple[str, ...]) -> None:
+    if target == "priority":
+        st.session_state["unit-personnel-filter"] = target
+        st.session_state["unit-personnel-search"] = ""
+    else:
+        for code in finding_codes:
+            st.session_state[f"unit-finding-{code}"] = True
+
+
+def unit_metrics(overview: UnitOverview) -> None:
+    findings = {finding.code for finding in overview.findings if finding.count}
+    anchors = {"all": "unit-personnel", "activity": "unit-activity"}
+    for column, (target, title, value, detail) in zip(
+        st.columns(5), ui.unit_metric_tiles(overview.metrics), strict=True
+    ):
+        with column, st.container(key=f"unit-metric-{target}"):
+            st.markdown(ui.summary_tile_html(title, value, detail), unsafe_allow_html=True)
+            codes = (target, "possible_shared_event") if target == "pending_drafts" else (target,)
+            available = tuple(code for code in codes if code in findings)
+            anchor = anchors.get(target)
+            if anchor is None and not available and target != "priority":
+                anchor = "unit-documentation"
+            if anchor:
+                st.markdown(
+                    f'<a class="bb-unit-view" href="#{anchor}" target="_self">View</a>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.button(
+                    "View",
+                    key=f"unit-view-{target}",
+                    type="tertiary",
+                    on_click=select_unit_metric,
+                    args=(target, available),
+                )
+
+
+def unit_activity(activity: Sequence[MonthActivity]) -> None:
+    st.markdown('<h3 id="unit-activity">Recorded training activity</h3>', unsafe_allow_html=True)
+    values = [
+        {
+            "month": month.label,
+            "approved": month.approved_events,
+            "days": month.event_days,
+            "participations": month.participations,
+            "unknown": month.unknown_count_events,
+            "Known activity counts": month.approved_events - month.unknown_count_events,
+            "Includes Unknown activity count": month.unknown_count_events,
+        }
+        for month in activity
+    ]
+    base = alt.Chart(alt.InlineData(values=values)).encode(
+        x=alt.X(
+            "month:N",
+            sort=[month.label for month in activity],
+            title=None,
+            axis=alt.Axis(ticks=False, labelAngle=-45),
+        ),
+        tooltip=[
+            alt.Tooltip("month:N", title="Month"),
+            alt.Tooltip("approved:Q", title="Approved events"),
+            alt.Tooltip("days:Q", title="Distinct event days"),
+            alt.Tooltip("participations:Q", title="Participations"),
+            alt.Tooltip("unknown:Q", title="Unknown-count events"),
+        ],
+    )
+    segments = ["Known activity counts", "Includes Unknown activity count"]
+    maximum = max((month.approved_events for month in activity), default=0)
+    bars = (
+        base.transform_fold(segments, as_=["count_status", "events"])
+        .mark_bar()
+        .encode(
+            y=alt.Y(
+                "events:Q",
+                stack="zero",
+                title="Approved events",
+                scale=alt.Scale(domainMin=0, domainMax=max(1, maximum)),
+                axis=alt.Axis(tickMinStep=1),
+            ),
+            color=alt.Color(
+                "count_status:N",
+                scale=alt.Scale(domain=segments, range=["#AAB8BF", "#52687A"]),
+                legend=alt.Legend(title=None, orient="bottom"),
+            ),
+            order=alt.Order("count_status:N", sort="descending"),
+        )
+    )
+    empty = base.transform_filter("datum.approved === 0")
+    marker = empty.mark_tick(orient="horizontal", size=14, thickness=4, color="#D9DEE2").encode(
+        y=alt.YDatum(0)
+    )
+    empty_label = empty.mark_text(
+        text="No records", angle=270, align="left", dx=6, color="#66707A", fontSize=10
+    ).encode(y=alt.YDatum(0))
+    chart = (
+        (bars + marker + empty_label)
+        .properties(height=240)
+        .configure_view(stroke=None)
+        .configure_axis(labelColor="#66707A", gridColor="#ECEFF1", domainColor="#D9DEE2")
+    )
+    st.altair_chart(
+        chart,
+        width="stretch",
+        theme=None,
+        key="unit-training-activity",
+        alt="Monthly approved events and events with Unknown activity counts",
+    )
+    st.caption(
+        "Bars show recorded approved events. "
+        "An absence of records does not establish an absence of training."
+    )
+
+
+def unit_event_row(event: TrainingEvent, key: str) -> None:
+    draft = event.draft
+    crews = ", ".join(crew.crew_name for crew in draft.crews)
+    with st.container(key=f"unit-event-{key}-{event.event_id}"):
+        details, action = st.columns([4, 1], vertical_alignment="center")
+        with details:
+            ui.compact_line(
+                f"{draft.event_date:%d %b %Y} · {draft.weapon_name} · {label(event.status)}"
+            )
+            ui.compact_line(f"{event.event_id} · {crews}", muted=True)
+        with action:
+            if st.button("Open record", key=f"unit-open-{key}-{event.event_id}"):
+                open_review(event.event_id)
+
+
+def unit_shared_events(finding: Finding, person_ids: tuple[str, ...], section: str | None) -> None:
+    # Use the same complete source set as the overview so reconstructions suppress the same pairs.
+    sources = [
+        *store.list_events(CONN, EventStatus.DRAFT, limit=-1),
+        *store.list_events(CONN, EventStatus.APPROVED, limit=-1),
+    ]
+    by_id = {source.event_id: source for source in sources}
+    scope, finding_ids = set(person_ids), set(finding.event_ids)
+    names = {person_id: person.display_name for person_id, person in PEOPLE.items()}
+    for candidate in possible_shared_events(sources):
+        if not finding_ids.issuperset(candidate.source_ids):
+            continue
+        first, second = (by_id[event_id] for event_id in candidate.source_ids)
+        if section is not None and not scope & (participants(first) | participants(second)):
+            continue
+        ui.compact_line(f"{first.event_id} + {second.event_id}")
+        for source in (first, second):
+            unit_event_row(source, f"shared-{candidate.key}")
+        if st.toggle("Compare records", key=f"unit-compare-{candidate.key}"):
+            comparison = compare_sources(first, second)
+            weapon_names = {
+                source.draft.weapon_system_id: source.draft.weapon_name
+                for source in comparison.sources
+            }
+            for signal in candidate.signals:
+                st.caption(ui.signal_display(signal, names))
+            render_source_comparison(comparison, candidate, None, names, weapon_names)
+    st.page_link(PAGES["inbox"], label="Open Review")
+
+
+def unit_finding_details(
+    finding: Finding,
+    overview: UnitOverview,
+    assessments: Mapping[str, ReadinessAssessment],
+    section: str | None,
+) -> None:
+    if finding.code == "possible_shared_event":
+        unit_shared_events(finding, overview.person_ids, section)
+    elif finding.code == "months_without_records":
+        for month in overview.activity:
+            if month.state == "no_records_available":
+                ui.compact_line(month.label)
+        st.caption("No approved information is available for these months.")
+    elif finding.code == "insufficient_history":
+        affected_ids = set(finding.person_ids)
+        for row in overview.personnel:
+            if row.person_id not in affected_ids:
+                continue
+            assessment = assessments.get(row.person_id)
+            pattern = assessment.ml_pattern if assessment else None
+            ui.compact_line(f"{row.name} · {row.section}")
+            st.caption(
+                pattern.reason if pattern and pattern.reason else "Pattern comparison unavailable."
+            )
+            if st.button("Occupational history", key=f"unit-insufficient-{row.person_id}"):
+                open_occupational_history(row.person_id)
+    else:
+        for event_id in finding.event_ids:
+            try:
+                event = store.get_event(CONN, event_id)
+            except store.StoreError:
+                ui.compact_line(f"{event_id} is no longer available.", muted=True)
+            else:
+                unit_event_row(event, finding.code)
+
+
+def unit_documentation(
+    overview: UnitOverview, assessments: Mapping[str, ReadinessAssessment], section: str | None
+) -> None:
+    st.markdown('<h3 id="unit-documentation">Documentation quality</h3>', unsafe_allow_html=True)
+    for finding in overview.findings:
+        heading = ui.unit_finding_heading(finding)
+        with st.container(key=f"unit-documentation-{finding.code}"):
+            if not finding.count:
+                st.caption(heading)
+                st.caption(finding.detail)
+                continue
+            panel = st.expander(
+                heading, key=f"unit-finding-{finding.code}", type="compact", on_change="rerun"
+            )
+            st.caption(finding.detail)
+            with panel:
+                if panel.open:
+                    unit_finding_details(finding, overview, assessments, section)
+
+
+def unit_person_row(row: PersonnelRow) -> None:
+    with st.container(key=f"unit-person-{row.person_id}"):
+        identity, activity, pattern, followup = st.columns([1.3, 1.35, 1.2, 1.15])
+        with identity:
+            ui.compact_line(row.name)
+            ui.compact_line(f"{row.callsign} · {row.section} · {row.home_position}", muted=True)
+        with activity:
+            ui.compact_line(
+                f"{row.approved_events} approved events · {row.distinct_event_days} event days"
+            )
+            last = f"{row.last_record_date:%d %b %Y}" if row.last_record_date else "—"
+            ui.compact_line(f"Last record {last} · {row.unknown_count_records} Unknown", muted=True)
+        with pattern:
+            ui.section_label("Occupational pattern")
+            status = row.pattern_status
+            if status is PatternStatus.ATYPICAL_ELEVATED_ACTIVITY:
+                st.markdown(
+                    f'<span class="bb-pill review">{escape(status.label)}</span>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                ui.compact_line(status.label if status else "—", muted=True)
+        with followup:
+            ui.section_label("Follow-up")
+            state = row.followup_state
+            if state in (
+                FollowUpState.URGENT_EVALUATION_RECOMMENDED,
+                FollowUpState.FOLLOW_UP_SUGGESTED,
+            ):
+                urgent = state is FollowUpState.URGENT_EVALUATION_RECOMMENDED
+                tone = "urgent" if urgent else "medical"
+                st.markdown(
+                    f'<span class="bb-pill {tone}">{escape(state.label)}</span>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                ui.compact_line(state.label if state else "—", muted=True)
+        with st.container(horizontal=True):
+            if st.button("Profile", key=f"unit-profile-{row.person_id}", type="tertiary"):
+                open_history(row.person_id)
+            if st.button(
+                "Occupational history", key=f"unit-history-{row.person_id}", type="tertiary"
+            ):
+                open_occupational_history(row.person_id)
+
+
+def unit_personnel(overview: UnitOverview) -> None:
+    st.markdown('<h3 id="unit-personnel">Personnel overview</h3>', unsafe_allow_html=True)
+    search_column, filter_column = st.columns(2)
+    with search_column:
+        query = st.text_input(
+            "Search personnel", key="unit-personnel-search", placeholder="Name, callsign or section"
+        )
+    with filter_column:
+        selection = st.selectbox(
+            "Filter personnel",
+            tuple(ui.UNIT_PERSONNEL_FILTERS),
+            format_func=ui.UNIT_PERSONNEL_FILTERS.__getitem__,
+            key="unit-personnel-filter",
+        )
+    rows = [row for row in overview.personnel if ui.unit_person_matches(row, query, selection)]
+    if not rows:
+        st.caption("No personnel match these filters.")
+    for row in rows:
+        unit_person_row(row)
+
+
+def unit_intelligence() -> None:
+    with st.container(key="unit-intelligence"):
+        ui.brand("Unit Intelligence")
+        subtitle = st.empty()
+        scope_column, period_column = st.columns([2, 1])
+        with scope_column:
+            scope_value = st.segmented_control(
+                "Scope",
+                ("", *sections(CONN)),
+                default="",
+                required=True,
+                format_func=lambda value: value or "All sections",
+                key="unit-scope",
+            )
+        scope = scope_value or None
+        with period_column:
+            months = st.segmented_control(
+                "Reporting period",
+                (6, 12, 24),
+                default=12,
+                required=True,
+                format_func=lambda value: f"{value} months",
+                key="unit-period",
+            )
+        assessments = all_readiness(ANALYSIS_AS_OF)
+        overview = build_unit_overview(
+            CONN,
+            period=trailing_period(ANALYSIS_AS_OF, months),
+            assessments=assessments,
+            section=scope,
+        )
+        units = sorted({PEOPLE[person_id].unit for person_id in overview.person_ids})
+        subtitle_parts = (
+            overview.scope_label if scope is not None else "All sections",
+            ", ".join(units),
+            f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        )
+        subtitle.caption(" · ".join(part for part in subtitle_parts if part))
+        unit_metrics(overview)
+        unit_activity(overview.activity)
+        unit_documentation(overview, assessments, scope)
+        unit_personnel(overview)
+        with st.expander("About these figures"):
+            for limitation in overview.limitations:
+                ui.compact_line(limitation)
+            ui.compact_line(
+                "Counts come from approved records only; drafts and rejected records are excluded."
+            )
+
+
 def people_list() -> None:
     st.session_state.pop("history_person_id", None)
     st.session_state.pop("people_person", None)
@@ -3029,6 +3378,7 @@ def history() -> None:
 
 PAGES = {
     "dashboard": st.Page(dashboard, title="Home", icon=":material/calendar_month:", default=True),
+    "unit": st.Page(unit_intelligence, title="Unit Intelligence", url_path="unit"),
     "history": st.Page(people_list, title="People", icon=":material/groups:", url_path="history"),
     "person": st.Page(history, title="Person", url_path="person", visibility="hidden"),
     "occupational": st.Page(

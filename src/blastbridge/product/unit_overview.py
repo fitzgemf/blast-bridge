@@ -185,7 +185,7 @@ def build_unit_overview(
         _month_activity(window, event_dates, event_people, unknown_ids)
         for window in month_windows(period)
     )
-    empty_months = [month.month for month in activity if not month.approved_events]
+    empty_months = [month.label for month in activity if not month.approved_events]
 
     def affected_people(event_ids: set[str]) -> tuple[str, ...]:
         return tuple(sorted({person_id for key in event_ids for person_id in event_people[key]}))
