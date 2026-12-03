@@ -68,8 +68,6 @@ from blastbridge.product.evidence import (
     can_create_draft,
     compare_sources,
     creation_block_reason,
-    participants,
-    possible_shared_events,
     resolve,
     to_draft,
 )
@@ -108,6 +106,7 @@ from blastbridge.product.models import (
 )
 from blastbridge.product.occupational_history import (
     OccupationalHistory,
+    ReportingPeriod,
     build_person_history,
     history_json,
     trailing_period,
@@ -157,6 +156,7 @@ from blastbridge.product.unit_overview import (
     PersonnelRow,
     UnitOverview,
     build_unit_overview,
+    period_shared_events,
     sections,
 )
 
@@ -2752,21 +2752,15 @@ def unit_event_row(event: TrainingEvent, key: str) -> None:
                 open_review(event.event_id)
 
 
-def unit_shared_events(finding: Finding, person_ids: tuple[str, ...], section: str | None) -> None:
-    # Use the same complete source set as the overview so reconstructions suppress the same pairs.
+def unit_shared_events(period: ReportingPeriod, scope: set[str] | None) -> None:
     sources = [
         *store.list_events(CONN, EventStatus.DRAFT, limit=-1),
         *store.list_events(CONN, EventStatus.APPROVED, limit=-1),
     ]
     by_id = {source.event_id: source for source in sources}
-    scope, finding_ids = set(person_ids), set(finding.event_ids)
     names = {person_id: person.display_name for person_id, person in PEOPLE.items()}
-    for candidate in possible_shared_events(sources):
-        if not finding_ids.issuperset(candidate.source_ids):
-            continue
+    for candidate in period_shared_events(sources, period, scope):
         first, second = (by_id[event_id] for event_id in candidate.source_ids)
-        if section is not None and not scope & (participants(first) | participants(second)):
-            continue
         ui.compact_line(f"{first.event_id} + {second.event_id}")
         for source in (first, second):
             unit_event_row(source, f"shared-{candidate.key}")
@@ -2786,10 +2780,11 @@ def unit_finding_details(
     finding: Finding,
     overview: UnitOverview,
     assessments: Mapping[str, ReadinessAssessment],
+    period: ReportingPeriod,
     section: str | None,
 ) -> None:
     if finding.code == "possible_shared_event":
-        unit_shared_events(finding, overview.person_ids, section)
+        unit_shared_events(period, set(overview.person_ids) if section is not None else None)
     elif finding.code == "months_without_records":
         for month in overview.activity:
             if month.state == "no_records_available":
@@ -2819,7 +2814,10 @@ def unit_finding_details(
 
 
 def unit_documentation(
-    overview: UnitOverview, assessments: Mapping[str, ReadinessAssessment], section: str | None
+    overview: UnitOverview,
+    assessments: Mapping[str, ReadinessAssessment],
+    period: ReportingPeriod,
+    section: str | None,
 ) -> None:
     st.markdown('<h3 id="unit-documentation">Documentation quality</h3>', unsafe_allow_html=True)
     for finding in overview.findings:
@@ -2835,7 +2833,7 @@ def unit_documentation(
             st.caption(finding.detail)
             with panel:
                 if panel.open:
-                    unit_finding_details(finding, overview, assessments, section)
+                    unit_finding_details(finding, overview, assessments, period, section)
 
 
 def unit_person_row(row: PersonnelRow) -> None:
@@ -2858,6 +2856,8 @@ def unit_person_row(row: PersonnelRow) -> None:
                     f'<span class="bb-pill review">{escape(status.label)}</span>',
                     unsafe_allow_html=True,
                 )
+            elif row.readiness is None:
+                ui.compact_line("Not assessed", muted=True)
             else:
                 ui.compact_line(status.label if status else "—", muted=True)
         with followup:
@@ -2930,9 +2930,10 @@ def unit_intelligence() -> None:
                 key="unit-period",
             )
         assessments = all_readiness(ANALYSIS_AS_OF)
+        period = trailing_period(ANALYSIS_AS_OF, months)
         overview = build_unit_overview(
             CONN,
-            period=trailing_period(ANALYSIS_AS_OF, months),
+            period=period,
             assessments=assessments,
             section=scope,
         )
@@ -2945,7 +2946,7 @@ def unit_intelligence() -> None:
         subtitle.caption(" · ".join(part for part in subtitle_parts if part))
         unit_metrics(overview)
         unit_activity(overview.activity)
-        unit_documentation(overview, assessments, scope)
+        unit_documentation(overview, assessments, period, scope)
         unit_personnel(overview)
         with st.expander("About these figures"):
             for limitation in overview.limitations:
@@ -3075,7 +3076,6 @@ def occupational_history() -> None:
             open_history(person_id)
         ui.brand(person.display_name)
         ui.compact_line(f"{person.section} · {person.unit}", muted=True)
-        st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
         months = st.segmented_control(
             "Reporting period",
             (6, 12, 24),
@@ -3086,7 +3086,14 @@ def occupational_history() -> None:
         )
         period = trailing_period(ANALYSIS_AS_OF, months)
         history = build_person_history(CONN, person_id, period=period, generated_on=date.today())
-        st.markdown(ui.occupational_summary_html(history.summary), unsafe_allow_html=True)
+        st.caption(
+            f"Report generated: {history.generated_on:%d %b %Y} · "
+            f"Records through: {history.period.end:%d %b %Y} (analysis date)"
+        )
+        st.markdown(
+            ui.occupational_summary_html(history.summary, history.period.end),
+            unsafe_allow_html=True,
+        )
         occupational_timeline(history)
         occupational_documentation(history)
         occupational_records(history)

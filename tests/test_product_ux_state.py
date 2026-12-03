@@ -65,7 +65,7 @@ def test_unit_metric_and_finding_labels(ui):
         personnel=9,
         approved_events=5,
         distinct_event_days=3,
-        review_priority=1,
+        elevated_pattern=1,
         insufficient_history=2,
         unknown_count_records=4,
         pending_drafts=6,
@@ -75,7 +75,9 @@ def test_unit_metric_and_finding_labels(ui):
     tiles = {key: (title, count, detail) for key, title, count, detail in metric_tiles}
     assert tiles["activity"] == ("Approved events", "5", "3 distinct event days")
     assert tiles["priority"][2] == "Occupational pattern only — not medical"
-    assert tiles["pending_drafts"][2] == "6 drafts · 2 possible shared events"
+    assert tiles["pending_drafts"][2] == (
+        "Currently pending (any date): 6 drafts · 2 possible shared events in period"
+    )
     assert "&lt;crew&gt;" in ui.summary_tile_html("Crew", "<crew>", "Recorded")
     finding = Finding(code="pending_drafts", title="Pending drafts", count=0, detail="Review")
     assert ui.unit_finding_heading(finding) == "**Pending drafts** · None found"

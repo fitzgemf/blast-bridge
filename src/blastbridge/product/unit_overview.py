@@ -1,13 +1,13 @@
 """Summarize recorded activity and existing assessment signals for a roster scope."""
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 
 from . import store
-from .evidence import participants, possible_shared_events
+from .evidence import SharedEventCandidate, participants, possible_shared_events
 from .followup import FollowUpState
-from .models import EventStatus, ProductModel
+from .models import EventStatus, ProductModel, TrainingEvent
 from .occupational_history import (
     LIMITATIONS,
     CoverageState,
@@ -24,7 +24,7 @@ class UnitMetrics(ProductModel):
     personnel: int
     approved_events: int
     distinct_event_days: int
-    review_priority: int
+    elevated_pattern: int
     insufficient_history: int
     unknown_count_records: int
     pending_drafts: int
@@ -60,7 +60,7 @@ class PersonnelRow(ProductModel):
     unknown_count_records: int
     pattern_status: PatternStatus | None
     followup_state: FollowUpState | None
-    readiness: ReadinessStatus
+    readiness: ReadinessStatus | None
 
 
 class UnitOverview(ProductModel):
@@ -76,6 +76,24 @@ class UnitOverview(ProductModel):
 def sections(conn: sqlite3.Connection) -> list[str]:
     """List roster sections in name order."""
     return sorted({person.section for person in store.list_people(conn)})
+
+
+def period_shared_events(
+    sources: Sequence[TrainingEvent],
+    period: ReportingPeriod,
+    scope: set[str] | None,
+) -> list[SharedEventCandidate]:
+    """Find possible shared events within the reporting period and roster scope."""
+    current = [
+        source for source in sources if period.start <= source.draft.event_date <= period.end
+    ]
+    candidates = possible_shared_events(current)
+    if scope is None:
+        return candidates
+    relevant_ids = {source.event_id for source in current if participants(source) & scope}
+    return [
+        candidate for candidate in candidates if relevant_ids.intersection(candidate.source_ids)
+    ]
 
 
 def _month_activity(
@@ -123,11 +141,7 @@ def _personnel_rows(
                 unknown_count_records=summary.unknown_count_records,
                 pattern_status=pattern.status if pattern else None,
                 followup_state=assessment.symptom_followup_status if assessment else None,
-                readiness=(
-                    assessment.overall_readiness_status
-                    if assessment
-                    else ReadinessStatus.ROUTINE_MONITORING
-                ),
+                readiness=assessment.overall_readiness_status if assessment else None,
             )
         )
     return tuple(sorted(rows, key=lambda row: (row.section, row.name, row.person_id)))
@@ -160,17 +174,21 @@ def build_unit_overview(
     ]
     event_dates = {event.event_id: event.draft.event_date for event in recorded}
     unknown_ids = {event.event_id for event in recorded if event.draft.unknown_crew_count}
+    unknown_people = {
+        member.person_id
+        for event in recorded
+        for crew in event.draft.crews
+        if crew.physical_event_count is None
+        for member in crew.members
+        if member.person_id in scope
+    }
     missing_location_ids = {
         event.event_id for event in recorded if event.draft.location_unit is None
     }
     pending_ids = {
         event.event_id for event in drafts if section is None or event_people[event.event_id]
     }
-    candidates = [
-        candidate
-        for candidate in possible_shared_events(sources)
-        if section is None or any(event_people[event_id] for event_id in candidate.source_ids)
-    ]
+    candidates = period_shared_events(sources, period, scope if section is not None else None)
     shared_ids = {event_id for candidate in candidates for event_id in candidate.source_ids}
 
     personnel = _personnel_rows(conn, person_ids, period, assessments)
@@ -197,7 +215,7 @@ def build_unit_overview(
             personnel=len(person_ids),
             approved_events=len(event_dates),
             distinct_event_days=len(set(event_dates.values())),
-            review_priority=sum(
+            elevated_pattern=sum(
                 row.pattern_status is PatternStatus.ATYPICAL_ELEVATED_ACTIVITY for row in personnel
             ),
             insufficient_history=len(insufficient_ids),
@@ -211,8 +229,8 @@ def build_unit_overview(
                 code="unknown_activity_count",
                 title="Unknown activity count",
                 count=len(unknown_ids),
-                detail="Approved events with an unknown crew launch count.",
-                person_ids=affected_people(unknown_ids),
+                detail="Approved events with an Unknown crew count.",
+                person_ids=tuple(sorted(unknown_people)),
                 event_ids=tuple(sorted(unknown_ids)),
             ),
             Finding(
@@ -235,7 +253,7 @@ def build_unit_overview(
                 code="pending_drafts",
                 title="Pending drafts",
                 count=len(pending_ids),
-                detail="Drafts awaiting human review.",
+                detail="Currently pending (any date). Drafts awaiting human review.",
                 person_ids=affected_people(pending_ids),
                 event_ids=tuple(sorted(pending_ids)),
             ),

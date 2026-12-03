@@ -14,13 +14,12 @@ _TABLE_WIDTHS = (64, 90, 70, 52, 60, 112, 80)
 _TABLE_LABELS = ("Date", "Weapon", "Role", "Crew", "Count", "Provenance", "Evidence refs")
 
 
-def _literal(text: str) -> bytes:
-    encoded = text.encode("cp1252", errors="replace")
-    escaped = encoded.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+def _literal(text: bytes) -> bytes:
+    escaped = text.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
     return b"(" + escaped.replace(b"\r", b"\\r").replace(b"\n", b"\\n") + b")"
 
 
-def _text(text: str, x: int, y: int, size: int, *, bold: bool = False) -> bytes:
+def _text(text: bytes, x: int, y: int, size: int, *, bold: bool = False) -> bytes:
     font = "F2" if bold else "F1"
     return (
         f"BT /{font} {size} Tf 1 0 0 1 {x} {y} Tm ".encode("ascii") + _literal(text) + b" Tj ET\n"
@@ -63,9 +62,18 @@ class _Layout:
     def __init__(self) -> None:
         self.pages: list[list[bytes]] = [[]]
         self.y = 744
+        self.replaced_characters = False
 
     def add(self, command: bytes) -> None:
         self.pages[-1].append(command)
+
+    def text(self, text: str, x: int, y: int, size: int, *, bold: bool = False) -> None:
+        try:
+            encoded = text.encode("cp1252")
+        except UnicodeEncodeError:
+            self.replaced_characters = True
+            encoded = text.encode("cp1252", errors="replace")
+        self.add(_text(encoded, x, y, size, bold=bold))
 
     def reserve(self, height: int) -> bool:
         if self.y - height >= _BOTTOM:
@@ -81,7 +89,7 @@ class _Layout:
     def paragraph(self, text: str, *, size: int = 10, bold: bool = False) -> None:
         for line in _wrap(text, _RIGHT - _LEFT, size):
             self.reserve(size + 4)
-            self.add(_text(line, _LEFT, self.y, size, bold=bold))
+            self.text(line, _LEFT, self.y, size, bold=bold)
             self.y -= size + 4
 
     def heading(self, text: str, *, space_after: int = 18) -> None:
@@ -100,16 +108,16 @@ class _Layout:
                 rect = f"{x} {self.y - 24} 62 32 re"
                 self.add(f"q 0.9 g 0.62 G 0.5 w {rect} {paint} Q\n".encode("ascii"))
                 label = f"{month.label}{'*' if month.partial else ''}"
-                self.add(_text(label, x + 4, self.y - 3, 8, bold=True))
+                self.text(label, x + 4, self.y - 3, 8, bold=True)
                 state = f"{month.records} recorded" if available else "no records"
-                self.add(_text(state, x + 4, self.y - 15, 8))
+                self.text(state, x + 4, self.y - 15, 8)
             self.y -= 36
 
     def _table_line(self, columns: Sequence[str], *, bold: bool = False) -> None:
         x = _LEFT
         for width, text in zip(_TABLE_WIDTHS, columns, strict=True):
             if text:
-                self.add(_text(text, x, self.y, 8, bold=bold))
+                self.text(text, x, self.y, 8, bold=bold)
             x += width
         self.y -= 11
 
@@ -142,7 +150,7 @@ def _counts(counts: Mapping[str, int]) -> str:
 
 
 def _span(first: date | None, last: date | None) -> str:
-    return f"{first} to {last}" if first is not None and last is not None else "No approved records"
+    return f"{first} – {last}" if first is not None and last is not None else "No approved records"
 
 
 def _write_pdf(pages: Sequence[Sequence[bytes]], person_id: str) -> bytes:
@@ -165,7 +173,9 @@ def _write_pdf(pages: Sequence[Sequence[bytes]], person_id: str) -> bytes:
         )
         footer = f"BlastBridge occupational history · {person_id} · Page {index} of {len(pages)}"
         footer_rule = b"0.82 G 0.5 w 42 49 m 570 49 l S\n"
-        stream = b"".join(page) + footer_rule + _text(footer, _LEFT, 34, 9)
+        stream = (
+            b"".join(page) + footer_rule + _text(footer.encode("cp1252", "replace"), _LEFT, 34, 9)
+        )
         header = f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
         objects.append(header + stream + b"endstream")
     objects[1] = f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(kids)}] >>".encode("ascii")
@@ -198,15 +208,15 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
     layout.paragraph("Occupational History Report", size=21, bold=True)
     layout.paragraph(f"{person.display_name} ({person.person_id})", size=14, bold=True)
     layout.paragraph(f"{person.unit} · {person.section}")
-    layout.paragraph(f"Reporting date: {h.generated_on}")
+    layout.paragraph(f"Report generated: {h.generated_on}")
+    layout.paragraph(f"Records through: {period.end} (analysis date)")
     layout.paragraph(f"Reporting period: {period.start} to {period.end} ({period.months} months)")
     layout.paragraph(f"Schema: {h.schema_id} v{h.schema_version}")
 
-    layout.heading("RECORDED ACTIVITY")
-    layout.paragraph(
-        f"Recorded span: {_span(summary.all_recorded_first_date, summary.all_recorded_last_date)}"
-    )
-    layout.paragraph("first/last approved record — not service coverage", size=9)
+    span = _span(summary.all_recorded_first_date, summary.all_recorded_last_date)
+    layout.paragraph(f"All approved records through {period.end}: {span}", bold=True)
+    layout.paragraph("not service coverage", size=9)
+    layout.heading("RECORDED ACTIVITY IN THE REPORTING PERIOD")
     layout.paragraph(
         f"Approved events: {summary.approved_events} · "
         f"Distinct event days: {summary.distinct_event_days}"
@@ -253,6 +263,12 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
     layout.heading("Limitations")
     for limitation in h.limitations:
         layout.paragraph(limitation)
+    if layout.replaced_characters:
+        layout.paragraph(
+            "Some characters could not be shown in this PDF; the JSON export contains "
+            "the original text.",
+            size=8,
+        )
     layout.y -= 6
     layout.paragraph(
         "Generated from the same report object as the JSON export "

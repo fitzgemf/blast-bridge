@@ -16,6 +16,10 @@ from blastbridge.product.occupational_history import (
 from blastbridge.product.report_pdf import render_history_pdf
 from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE
 
+_REPLACEMENT_NOTE = (
+    b"Some characters could not be shown in this PDF; the JSON export contains the original text."
+)
+
 
 @pytest.fixture
 def history(tmp_path: Path) -> OccupationalHistory:
@@ -46,11 +50,16 @@ def test_pdf_structure_and_content(history: OccupationalHistory) -> None:
     assert b"/MediaBox [0 0 612 792]" in pdf
     assert b"/WinAnsiEncoding" in pdf
     assert b"Occupational History Report" in pdf
+    assert b"Report generated: 2026-10-21" in pdf
+    assert rb"Records through: 2026-10-20 \(analysis date\)" in pdf
     assert b"Reporting period: 2025-11-01 to 2026-10-20" in pdf
+    assert b"All approved records through 2026-10-20: 2025-10-07 \x96 2026-10-13" in pdf
+    assert b"not service coverage" in pdf
     assert b"Unknown" in pdf
     assert b"EVT-DEMO-C3" in pdf
     assert b"Exposure is not injury." in pdf
     assert b"blastbridge.occupational-history v1.0" in pdf
+    assert _REPLACEMENT_NOTE not in pdf
 
 
 def test_pdf_escapes_text_and_replaces_unsupported_characters(history: OccupationalHistory) -> None:
@@ -58,6 +67,7 @@ def test_pdf_escapes_text_and_replaces_unsupported_characters(history: Occupatio
     pdf = render_history_pdf(history.model_copy(update={"person": person}))
     assert rb"Ren" + bytes([0xE9]) + rb"e \(ALPHA\) \\ ?" in pdf
     assert "雪".encode() not in pdf
+    assert pdf.count(_REPLACEMENT_NOTE) == 1
 
 
 def test_pdf_paginates_and_numbers_all_pages(history: OccupationalHistory) -> None:

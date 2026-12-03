@@ -700,7 +700,7 @@ def summary_tile_html(label: str, value: str, detail: str) -> str:
     )
 
 
-def occupational_summary_html(summary: HistorySummary) -> str:
+def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
     """Format the approved-record summary as a responsive row of tiles."""
     first, last = summary.all_recorded_first_date, summary.all_recorded_last_date
     span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
@@ -710,7 +710,6 @@ def occupational_summary_html(summary: HistorySummary) -> str:
         for source, count in summary.sources.items()
     )
     tiles = (
-        ("Recorded span", span, "First and last approved record · not service coverage"),
         (
             "Approved events",
             str(summary.approved_events),
@@ -725,7 +724,10 @@ def occupational_summary_html(summary: HistorySummary) -> str:
         ("Evidence sources", sources or "None recorded", ""),
     )
     content = "".join(summary_tile_html(*tile) for tile in tiles)
-    return f'<div class="bb-history-tiles">{content}</div>'
+    all_records = summary_tile_html(
+        f"All approved records through {period_end:%d %b %Y}:", span, "not service coverage"
+    )
+    return f'{all_records}<div class="bb-history-tiles">{content}</div>'
 
 
 def occupational_months_html(months: Sequence[MonthCoverage]) -> str:
@@ -763,7 +765,7 @@ def unit_metric_tiles(metrics: UnitMetrics) -> tuple[tuple[str, str, str, str], 
         (
             "priority",
             "Occupational review priority",
-            str(metrics.review_priority),
+            str(metrics.elevated_pattern),
             "Occupational pattern only — not medical",
         ),
         (
@@ -776,8 +778,8 @@ def unit_metric_tiles(metrics: UnitMetrics) -> tuple[tuple[str, str, str, str], 
             "pending_drafts",
             "Pending review",
             str(metrics.pending_drafts),
-            f"{metrics.pending_drafts} drafts · {metrics.possible_shared_events} "
-            "possible shared events",
+            f"Currently pending (any date): {metrics.pending_drafts} drafts · "
+            f"{metrics.possible_shared_events} possible shared events in period",
         ),
     )
 

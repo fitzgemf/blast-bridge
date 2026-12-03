@@ -44,6 +44,7 @@ def test_personnel_matches_individual_history(conn: Connection) -> None:
         assert row.distinct_event_days == summary.distinct_event_days
         assert row.last_record_date == summary.last_record_date
         assert row.unknown_count_records == summary.unknown_count_records
+        assert row.readiness is None
     assert sum(month.participations for month in overview.activity) == sum(
         row.approved_events for row in overview.personnel
     )
@@ -74,6 +75,49 @@ def test_section_scope_and_stable_findings(conn: Connection) -> None:
     assert [finding.code for finding in third.findings] == [item.code for item in whole.findings]
 
 
+def test_unknown_activity_finding_names_only_members_of_unknown_crews(conn: Connection) -> None:
+    template = DEMO_EVENTS[0][1]
+    known_crew, other_crew = template.crews[:2]
+    unknown_crew = other_crew.model_copy(update={"physical_event_count": None})
+    end = date(2025, 9, 30)
+    event = template.model_copy(update={"event_date": end, "crews": (known_crew, unknown_crew)})
+    event_id = store.save_draft(conn, event, "EVT-MIXED-COUNT")
+    assert store.approve_event(conn, event_id, 1)
+    period = trailing_period(end, 6)
+
+    overview = build_unit_overview(conn, period=period, assessments={})
+    finding = next(item for item in overview.findings if item.code == "unknown_activity_count")
+    unknown_people = tuple(sorted(member.person_id for member in unknown_crew.members))
+    assert overview.metrics.unknown_count_records == finding.count == 1
+    assert finding.event_ids == (event_id,)
+    assert finding.person_ids == unknown_people
+    people_with_unknown_counts = tuple(
+        row.person_id for row in overview.personnel if row.unknown_count_records
+    )
+    assert people_with_unknown_counts == unknown_people
+
+    known_section = build_unit_overview(conn, period=period, assessments={}, section="1st Section")
+    finding = next(item for item in known_section.findings if item.code == "unknown_activity_count")
+    assert known_section.metrics.unknown_count_records == finding.count == 1
+    assert finding.event_ids == (event_id,)
+    assert finding.person_ids == ()
+
+
+def test_shared_candidates_respect_period_but_pending_drafts_include_any_date(
+    conn: Connection,
+) -> None:
+    period = trailing_period(date(2026, 9, 30), 6)
+    overview = build_unit_overview(conn, period=period, assessments={})
+    findings = {item.code: item for item in overview.findings}
+    shared = findings["possible_shared_event"]
+    assert overview.metrics.possible_shared_events == shared.count == 0
+    assert shared.event_ids == shared.person_ids == ()
+    pending = findings["pending_drafts"]
+    assert overview.metrics.pending_drafts == pending.count == 2
+    assert pending.event_ids == ("EVT-DEMO-S1", "EVT-DEMO-S2")
+    assert "Currently pending (any date)" in pending.detail
+
+
 def _assessment(
     person_id: str, pattern_status: PatternStatus, readiness: ReadinessStatus
 ) -> ReadinessAssessment:
@@ -98,7 +142,7 @@ def _assessment(
     )
 
 
-def test_review_priority_tracks_occupational_pattern(conn: Connection) -> None:
+def test_elevated_pattern_tracks_occupational_pattern(conn: Connection) -> None:
     assessments = {
         "FIC-001": _assessment(
             "FIC-001", PatternStatus.ATYPICAL_ELEVATED_ACTIVITY, ReadinessStatus.URGENT_EVALUATION
@@ -111,5 +155,7 @@ def test_review_priority_tracks_occupational_pattern(conn: Connection) -> None:
         ),
     }
     overview = build_unit_overview(conn, period=PERIOD, assessments=assessments)
-    assert overview.metrics.review_priority == 1
+    assert overview.metrics.elevated_pattern == 1
     assert overview.metrics.insufficient_history == len(DEMO_PEOPLE) - 2
+    first = next(row for row in overview.personnel if row.person_id == "FIC-001")
+    assert first.readiness is ReadinessStatus.URGENT_EVALUATION

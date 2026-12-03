@@ -89,7 +89,10 @@ def test_occupational_downloads_share_the_displayed_history() -> None:
         "render_history_pdf(history)",
         "history_json(history)",
     ]
-    assert "ui.occupational_summary_html(history.summary)" in ast.unparse(page)
+    display = ast.unparse(page)
+    assert "ui.occupational_summary_html(history.summary, history.period.end)" in display
+    assert "Report generated: {history.generated_on" in display
+    assert "Records through: {history.period.end" in display
 
 
 def test_unit_page_is_visible_after_home_and_shares_the_unit_overview() -> None:
