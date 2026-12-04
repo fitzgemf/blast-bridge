@@ -222,7 +222,7 @@ def test_review_badge_counts_only_pending_training_drafts(tmp_path, ui):
         assert len(store.list_events(conn, EventStatus.REJECTED, limit=-1)) == 1
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review 1"
-        assert store.approve_event(conn, event_ids[2], 1)
+        assert store.approve_event(conn, event_ids[2], 1, confirmed_separate_event=True)
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review"
     finally:

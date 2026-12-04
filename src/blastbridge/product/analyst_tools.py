@@ -545,7 +545,7 @@ class ToolSession:
         return [
             source
             for source in self.data.events()
-            if source.status != EventStatus.REJECTED
+            if source.status in (EventStatus.DRAFT, EventStatus.APPROVED)
             and source.draft.event_date <= self.context.analysis_as_of
         ]
 

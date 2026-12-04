@@ -8,15 +8,18 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from .evidence import compare_drafts, participants, possible_shared_events, prepare_correction
 from .models import (
     Crew,
     CrewMember,
     CrewPosition,
     EventStatus,
+    ExternalRef,
     HistoryEntry,
     IntakeSource,
     Person,
@@ -36,7 +39,7 @@ CREATE TABLE IF NOT EXISTS people (
 );
 CREATE TABLE IF NOT EXISTS training_events (
     event_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'approved', 'rejected')),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'approved', 'rejected', 'superseded')),
     event_date TEXT NOT NULL,
     event_type TEXT NOT NULL,
     training_context TEXT NOT NULL,
@@ -47,8 +50,12 @@ CREATE TABLE IF NOT EXISTS training_events (
     decided_at TEXT,
     revision INTEGER NOT NULL CHECK (revision >= 1),
     intake_source TEXT NOT NULL DEFAULT 'manual'
-        CHECK (intake_source IN ('manual', 'ai_live', 'ai_replay')),
-    reconstructed_from TEXT NULL
+        CHECK (intake_source IN ('manual', 'ai_live', 'ai_replay', 'import')),
+    reconstructed_from TEXT,
+    amends TEXT,
+    superseded_by TEXT,
+    external_key TEXT UNIQUE,
+    external_ref TEXT
 );
 CREATE TABLE IF NOT EXISTS crews (
     crew_id TEXT PRIMARY KEY,
@@ -103,6 +110,22 @@ class ReconstructionExists(StoreError):
         self.event_id = event_id
 
 
+class CorrectionExists(StoreError):
+    def __init__(self, existing_id: str) -> None:
+        super().__init__(f"{existing_id} already corrects this record")
+        self.existing_id = existing_id
+        self.event_id = existing_id
+
+
+class PossibleDuplicateOfApproved(StoreError):
+    def __init__(self, event_ids: Sequence[str]) -> None:
+        self.event_ids = tuple(sorted(set(event_ids)))
+        super().__init__(
+            f"Possible duplicate of approved record(s): {', '.join(self.event_ids)}. "
+            "Review the evidence before confirming a separate event."
+        )
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     """Autocommit connection; writes use explicit transactions."""
     conn = sqlite3.connect(path, isolation_level=None)
@@ -127,33 +150,60 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
+_LEGACY_COLUMNS = (
+    "event_id",
+    "status",
+    "event_date",
+    "event_type",
+    "training_context",
+    "weapon_system_id",
+    "weapon_name",
+    "location_unit",
+    "created_at",
+    "decided_at",
+    "revision",
+    "intake_source",
+    "reconstructed_from",
+)
+
+
+def _upgrade_events(conn: sqlite3.Connection) -> None:
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(training_events)")}
+    definition = next(
+        item for item in _SCHEMA.split(";") if "CREATE TABLE IF NOT EXISTS training_events" in item
+    )
+    conn.execute(definition.replace("training_events", "training_events_v5", 1))
+    names = ", ".join(_LEGACY_COLUMNS)
+    defaults = {"intake_source": "'manual'", "reconstructed_from": "NULL"}
+    select = ", ".join(name if name in columns else defaults[name] for name in _LEGACY_COLUMNS)
+    conn.execute(f"INSERT INTO training_events_v5 ({names}) SELECT {select} FROM training_events")
+    conn.execute("DROP TABLE training_events")
+    conn.execute("ALTER TABLE training_events_v5 RENAME TO training_events")
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create or additively upgrade version 2/3 records, retaining their manual provenance."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    existing = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'training_events'"
-    ).fetchone()[0]
-    if (existing and version not in (2, 3, _SCHEMA_VERSION)) or (
-        not existing and version not in (0, 2, 3, _SCHEMA_VERSION)
-    ):
-        raise StoreError(
-            "this database was created by an older BlastBridge build; "
-            "delete the demo database file and restart"
-        )
-    conn.executescript(_SCHEMA)
-    with _transaction(conn):
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(training_events)")}
-        if "intake_source" not in columns:
-            conn.execute(
-                "ALTER TABLE training_events ADD COLUMN intake_source TEXT NOT NULL "
-                "DEFAULT 'manual' CHECK (intake_source IN ('manual', 'ai_live', 'ai_replay'))"
-            )
-        if "reconstructed_from" not in columns:
-            conn.execute("ALTER TABLE training_events ADD COLUMN reconstructed_from TEXT NULL")
-        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+    """Upgrade recorder tables without changing stored evidence or exposure rows."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with _transaction(conn):
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            existing = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'training_events'"
+            ).fetchone()
+            supported = (2, 3, 4, _SCHEMA_VERSION) if existing else (0, 2, 3, 4, _SCHEMA_VERSION)
+            if version not in supported:
+                raise StoreError("this database was created by an unsupported BlastBridge build")
+            if existing and version != _SCHEMA_VERSION:
+                _upgrade_events(conn)
+            for statement in _SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise StoreError("foreign key check failed during database initialization")
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def seed_people(conn: sqlite3.Connection, people: Iterable[Person]) -> None:
@@ -250,6 +300,114 @@ def live_reconstruction_for_source(conn: sqlite3.Connection, event_id: str) -> T
     return None
 
 
+def _normalize_external_key(key: str) -> str:
+    return ":".join(part.strip().casefold() for part in key.split(":", 1))
+
+
+def _insert_draft(
+    conn: sqlite3.Connection,
+    draft: TrainingEventDraft,
+    event_id: str,
+    intake_source: IntakeSource,
+    reconstructed_from: Sequence[str] | None,
+    *,
+    amends: str | None = None,
+    external_ref: ExternalRef | None = None,
+    external_key: str | None = None,
+) -> None:
+    if draft.event_date > date.today():
+        raise StoreError("event date cannot be in the future")
+    for source_id in reconstructed_from or ():
+        if source_id == amends:
+            continue
+        existing = live_reconstruction_for_source(conn, source_id)
+        if existing is not None:
+            raise ReconstructionExists(existing.event_id)
+    external_json = (
+        json.dumps(external_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        if external_ref is not None
+        else None
+    )
+    conn.execute(
+        "INSERT INTO training_events (event_id, status, event_date, event_type, "
+        "training_context, weapon_system_id, weapon_name, location_unit, created_at, "
+        "decided_at, revision, intake_source, reconstructed_from, amends, "
+        "external_key, external_ref) "
+        "VALUES (?, 'draft', ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?)",
+        (
+            event_id,
+            *_event_columns(draft),
+            _now(),
+            intake_source,
+            _reconstruction_sources(reconstructed_from) if reconstructed_from is not None else None,
+            amends,
+            _normalize_external_key(external_key) if external_key is not None else None,
+            external_json,
+        ),
+    )
+    _write_draft(conn, event_id, draft)
+
+
+def _correction_supplement(amends: str, sources: Sequence[str] | None) -> str:
+    if sources is None or len(sources) != 2 or amends not in sources or sources[0] == sources[1]:
+        raise StoreError("a correction requires its original and one distinct supplement")
+    return sources[1] if sources[0] == amends else sources[0]
+
+
+def _validate_correction(
+    original: TrainingEvent, supplement: TrainingEvent, draft: TrainingEventDraft
+) -> None:
+    crew_names = {crew.crew_name for crew in draft.crews}
+    people = {member.person_id for crew in draft.crews for member in crew.members}
+    dropped_crews = sorted({crew.crew_name for crew in original.draft.crews} - crew_names)
+    dropped_people = sorted(participants(original) - people)
+    if dropped_crews or dropped_people:
+        raise StoreError(f"correction would drop: {', '.join(dropped_crews + dropped_people)}")
+    try:
+        proposal = prepare_correction(original, supplement)
+    except ValueError as exc:
+        raise StoreError(str(exc)) from exc
+    fields = {field.field: field for field in proposal.fields}
+    for row in compare_drafts(original.draft, draft):
+        if row.state == "UNSUPPORTED":
+            continue
+        field = fields.get(row.field)
+        supported = (
+            [option.value for option in field.options] or [field.value] if field is not None else []
+        )
+        if row.value_b not in supported:
+            raise StoreError(f"correction value for {row.label} must be supported by its sources")
+    if (draft.weapon_system_id, draft.weapon_name) not in {
+        (source.draft.weapon_system_id, source.draft.weapon_name)
+        for source in (original, supplement)
+    }:
+        raise StoreError("correction weapon name must be supported by its sources")
+
+
+def _insert_correction(
+    conn: sqlite3.Connection,
+    *,
+    original_id: str,
+    supplement_id: str,
+    supplement_revision: int,
+    draft: TrainingEventDraft,
+    event_id: str,
+) -> None:
+    existing = conn.execute(
+        "SELECT event_id FROM training_events WHERE amends = ? AND status IN ('draft', 'approved')",
+        (original_id,),
+    ).fetchone()
+    if existing is not None:
+        raise CorrectionExists(existing["event_id"])
+    original = get_event(conn, original_id)
+    _require_draft(conn, supplement_id, supplement_revision)
+    supplement = get_event(conn, supplement_id)
+    _validate_correction(original, supplement, draft)
+    _insert_draft(
+        conn, draft, event_id, IntakeSource.MANUAL, (original_id, supplement_id), amends=original_id
+    )
+
+
 def save_draft(
     conn: sqlite3.Connection,
     draft: TrainingEventDraft,
@@ -257,34 +415,66 @@ def save_draft(
     intake_source: IntakeSource = IntakeSource.MANUAL,
     *,
     reconstructed_from: Sequence[str] | None = None,
+    amends: str | None = None,
+    external_ref: ExternalRef | None = None,
+    external_key: str | None = None,
 ) -> str:
-    if draft.event_date > date.today():
-        raise StoreError("event date cannot be in the future")
     if event_id is None:
         event_id = f"EVT-{uuid4().hex[:8].upper()}"
     with _transaction(conn):
-        # Checked inside the write transaction so two tabs cannot both create one.
-        for source_id in reconstructed_from or ():
-            existing = live_reconstruction_for_source(conn, source_id)
-            if existing is not None:
-                raise ReconstructionExists(existing.event_id)
-        conn.execute(
-            "INSERT INTO training_events (event_id, status, event_date, event_type, "
-            "training_context, weapon_system_id, weapon_name, location_unit, created_at, "
-            "decided_at, revision, intake_source, reconstructed_from) "
-            "VALUES (?, 'draft', ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?)",
-            (
+        if amends is not None:
+            if intake_source is not IntakeSource.MANUAL or external_ref or external_key is not None:
+                raise StoreError("a correction must be human assembled")
+            supplement_id = _correction_supplement(amends, reconstructed_from)
+            _insert_correction(
+                conn,
+                original_id=amends,
+                supplement_id=supplement_id,
+                supplement_revision=get_event(conn, supplement_id).revision,
+                draft=draft,
+                event_id=event_id,
+            )
+        else:
+            _insert_draft(
+                conn,
+                draft,
                 event_id,
-                *_event_columns(draft),
-                _now(),
                 intake_source,
-                _reconstruction_sources(reconstructed_from)
-                if reconstructed_from is not None
-                else None,
-            ),
-        )
-        _write_draft(conn, event_id, draft)
+                reconstructed_from,
+                external_ref=external_ref,
+                external_key=external_key,
+            )
     return event_id
+
+
+def save_correction_draft(
+    conn: sqlite3.Connection,
+    *,
+    original_id: str,
+    supplement_id: str,
+    supplement_revision: int,
+    draft: TrainingEventDraft,
+) -> str:
+    """Save reviewed supplemental evidence as a draft correction in one transaction."""
+    event_id = f"EVT-{uuid4().hex[:8].upper()}"
+    with _transaction(conn):
+        _insert_correction(
+            conn,
+            original_id=original_id,
+            supplement_id=supplement_id,
+            supplement_revision=supplement_revision,
+            draft=draft,
+            event_id=event_id,
+        )
+    return event_id
+
+
+def find_external_event(conn: sqlite3.Connection, external_key: str) -> str | None:
+    row = conn.execute(
+        "SELECT event_id FROM training_events WHERE external_key = ?",
+        (_normalize_external_key(external_key),),
+    ).fetchone()
+    return str(row["event_id"]) if row is not None else None
 
 
 def seed_demo_events(
@@ -310,7 +500,7 @@ def seed_demo_events(
                     "SELECT status, revision FROM training_events WHERE event_id = ?", (event_id,)
                 ).fetchone()
         if row is not None and row["status"] == EventStatus.DRAFT:
-            approve_event(conn, event_id, row["revision"])
+            approve_event(conn, event_id, row["revision"], confirmed_separate_event=True)
     return added
 
 
@@ -349,6 +539,12 @@ def reset_demo(
     seed_demo_drafts(conn, drafts)
 
 
+def _require_unlocked_supplement(conn: sqlite3.Connection, event_id: str) -> None:
+    replacement = live_reconstruction_for_source(conn, event_id)
+    if replacement is not None and replacement.amends and replacement.status is EventStatus.DRAFT:
+        raise StoreError(f"decide correction {replacement.event_id} first")
+
+
 def update_draft(
     conn: sqlite3.Connection, event_id: str, draft: TrainingEventDraft, revision: int
 ) -> None:
@@ -357,6 +553,13 @@ def update_draft(
         raise StoreError("event date cannot be in the future")
     with _transaction(conn):
         _require_draft(conn, event_id, revision)
+        _require_unlocked_supplement(conn, event_id)
+        event = get_event(conn, event_id)
+        if event.amends is not None:
+            supplement_id = _correction_supplement(event.amends, event.reconstructed_from)
+            _validate_correction(
+                get_event(conn, event.amends), get_event(conn, supplement_id), draft
+            )
         conn.execute(
             "DELETE FROM crew_members WHERE crew_id IN "
             "(SELECT crew_id FROM crews WHERE event_id = ?)",
@@ -381,7 +584,13 @@ def reject_event(conn: sqlite3.Connection, event_id: str, revision: int) -> None
         )
 
 
-def approve_event(conn: sqlite3.Connection, event_id: str, revision: int) -> bool:
+def approve_event(
+    conn: sqlite3.Connection,
+    event_id: str,
+    revision: int,
+    *,
+    confirmed_separate_event: bool = False,
+) -> bool:
     """Approve exactly the reviewed revision of a draft, atomically.
 
     Returns False if that revision was already approved (no new history).
@@ -392,6 +601,7 @@ def approve_event(conn: sqlite3.Connection, event_id: str, revision: int) -> boo
             return False
         if status is not EventStatus.DRAFT:
             raise StoreError(f"{event_id} is {status}, not a draft")
+        _require_unlocked_supplement(conn, event_id)
         replacement = live_reconstruction_for_source(conn, event_id)
         if replacement is not None and replacement.status is EventStatus.APPROVED:
             raise StoreError(
@@ -399,12 +609,39 @@ def approve_event(conn: sqlite3.Connection, event_id: str, revision: int) -> boo
                 "reject it instead"
             )
         event = get_event(conn, event_id)
-        for source_id in event.reconstructed_from or ():
-            source = conn.execute(
-                "SELECT status FROM training_events WHERE event_id = ?", (source_id,)
-            ).fetchone()
-            if source is not None and source["status"] == EventStatus.APPROVED:
-                raise StoreError("a source of this reconstruction is already approved")
+        supplement_id = None
+        if event.amends is not None:
+            supplement_id = _correction_supplement(event.amends, event.reconstructed_from)
+            _validate_correction(
+                get_event(conn, event.amends), get_event(conn, supplement_id), event.draft
+            )
+        else:
+            for source_id in event.reconstructed_from or ():
+                source = conn.execute(
+                    "SELECT status FROM training_events WHERE event_id = ?", (source_id,)
+                ).fetchone()
+                if source is not None and source["status"] == EventStatus.APPROVED:
+                    raise StoreError("a source of this reconstruction is already approved")
+                if source is not None and source["status"] == EventStatus.SUPERSEDED:
+                    raise StoreError("a source of this reconstruction was superseded")
+        if not confirmed_separate_event:
+            approved = list_events(conn, EventStatus.APPROVED, limit=-1)
+            candidates = possible_shared_events([event, *approved])
+            duplicate_ids = {
+                source_id
+                for candidate in candidates
+                if event_id in candidate.source_ids
+                for source_id in candidate.source_ids
+                if source_id != event_id
+            }
+            if duplicate_ids:
+                raise PossibleDuplicateOfApproved(sorted(duplicate_ids))
+        if supplement_id is not None:
+            conn.execute(
+                "UPDATE training_events SET status = 'superseded', superseded_by = ? "
+                "WHERE event_id IN (?, ?)",
+                (event_id, event.amends, supplement_id),
+            )
         decided = _now()
         conn.execute(
             "UPDATE training_events SET status = 'approved', decided_at = ? WHERE event_id = ?",
@@ -471,7 +708,115 @@ def get_event(conn: sqlite3.Connection, event_id: str) -> TrainingEvent:
         ),
         revision=row["revision"],
         draft=draft,
+        amends=row["amends"],
+        superseded_by=row["superseded_by"],
+        external_ref=(
+            ExternalRef.model_validate_json(row["external_ref"])
+            if row["external_ref"] is not None
+            else None
+        ),
     )
+
+
+@dataclass(frozen=True)
+class RecordChange:
+    field: str
+    label: str
+    before: object
+    after: object
+
+
+@dataclass(frozen=True)
+class RecordHistoryEntry:
+    event_id: str
+    status: EventStatus
+    intake_source: IntakeSource
+    revision: int
+    created_at: str
+    decided_at: str | None
+    superseded_by: str | None
+    reconstructed_from: tuple[str, ...] | None
+    external_ref: ExternalRef | None
+    changes: tuple[RecordChange, ...]
+
+
+@dataclass(frozen=True)
+class RecordHistory:
+    entries: tuple[RecordHistoryEntry, ...]
+
+
+def _history_entry(
+    conn: sqlite3.Connection, event: TrainingEvent, previous: TrainingEvent | None = None
+) -> RecordHistoryEntry:
+    timestamps = conn.execute(
+        "SELECT created_at, decided_at FROM training_events WHERE event_id = ?", (event.event_id,)
+    ).fetchone()
+    changes: tuple[RecordChange, ...] = ()
+    if previous is not None and event.status in (EventStatus.APPROVED, EventStatus.SUPERSEDED):
+        changes = tuple(
+            RecordChange(row.field, row.label, row.value_a, row.value_b)
+            for row in compare_drafts(previous.draft, event.draft)
+            if row.state != "UNSUPPORTED" and row.value_a != row.value_b
+        )
+        if (
+            previous.draft.weapon_system_id == event.draft.weapon_system_id
+            and previous.draft.weapon_name != event.draft.weapon_name
+        ):
+            changes += (
+                RecordChange(
+                    "weapon_name",
+                    "Weapon name",
+                    previous.draft.weapon_name,
+                    event.draft.weapon_name,
+                ),
+            )
+    return RecordHistoryEntry(
+        event.event_id,
+        event.status,
+        event.intake_source,
+        event.revision,
+        timestamps["created_at"],
+        timestamps["decided_at"],
+        event.superseded_by,
+        event.reconstructed_from,
+        event.external_ref,
+        changes,
+    )
+
+
+def record_history(conn: sqlite3.Connection, event_id: str) -> RecordHistory:
+    """Return captured versions and evidence without inferring reviewers or decision times."""
+    requested = get_event(conn, event_id)
+    root = requested
+    if root.amends is None and root.superseded_by is not None:
+        root = get_event(conn, root.superseded_by)
+    elif root.status is EventStatus.DRAFT and root.amends is None:
+        replacement = live_reconstruction_for_source(conn, event_id)
+        if replacement is not None and replacement.amends is not None:
+            root = replacement
+    while root.amends is not None:
+        root = get_event(conn, root.amends)
+    entries = [_history_entry(conn, root)]
+    event = root
+    while event.status in (EventStatus.APPROVED, EventStatus.SUPERSEDED):
+        next_id = event.superseded_by
+        if next_id is None:
+            if requested.amends == event.event_id:
+                next_id = requested.event_id
+            else:
+                row = conn.execute(
+                    "SELECT event_id FROM training_events WHERE amends = ? AND status = 'draft'",
+                    (event.event_id,),
+                ).fetchone()
+                next_id = row["event_id"] if row is not None else None
+        if next_id is None:
+            break
+        correction = get_event(conn, next_id)
+        supplement = _correction_supplement(event.event_id, correction.reconstructed_from)
+        entries.append(_history_entry(conn, get_event(conn, supplement)))
+        entries.append(_history_entry(conn, correction, event))
+        event = correction
+    return RecordHistory(tuple(entries))
 
 
 def list_events(

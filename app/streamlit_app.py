@@ -510,7 +510,10 @@ def short_provenance(source: IntakeSource, status: EventStatus) -> str:
         IntakeSource.MANUAL: "Manually entered",
         IntakeSource.AI_LIVE: "AI-assisted",
         IntakeSource.AI_REPLAY: "Validated demo replay",
+        IntakeSource.IMPORT: "Imported external record",
     }[source]
+    if status is EventStatus.SUPERSEDED:
+        return "Superseded · retained as original evidence"
     if status is EventStatus.REJECTED:
         return "Rejected · not part of personnel history"
     suffix = "human approved" if status is EventStatus.APPROVED else "awaiting human approval"
@@ -2114,6 +2117,10 @@ def new_event() -> None:
 
 
 def reconstruction_provenance(event: TrainingEvent) -> str | None:
+    if event.superseded_by:
+        return provenance_text(event.intake_source, event.status, event.superseded_by)
+    if event.amends:
+        return f"Correction of {event.amends}"
     if event.reconstructed_from:
         return "Reconstructed from " + ", ".join(event.reconstructed_from)
     replacement = store.live_reconstruction_for_source(CONN, event.event_id)
@@ -2128,13 +2135,16 @@ def status_pill(event: TrainingEvent) -> str:
         EventStatus.DRAFT: f'<span class="bb-pill draft">{DRAFT_STATUS}</span>',
         EventStatus.APPROVED: f'<span class="bb-pill approved">{APPROVED_STATUS}</span>',
         EventStatus.REJECTED: f'<span class="bb-pill">{REJECTED_STATUS}</span>',
+        EventStatus.SUPERSEDED: '<span class="bb-pill">Superseded</span>',
     }[event.status]
 
 
 def decide(action: str, event: TrainingEvent) -> None:
     try:
         if action == "approve":
-            store.approve_event(CONN, event.event_id, event.revision)
+            store.approve_event(
+                CONN, event.event_id, event.revision, confirmed_separate_event=False
+            )
         else:
             store.reject_event(CONN, event.event_id, event.revision)
     except (store.StoreError, sqlite3.Error) as exc:
@@ -2179,7 +2189,8 @@ def show_decision(event_id: str) -> None:
         )
         if event.status is not EventStatus.APPROVED:
             st.caption(provenance)
-            st.caption("This event was not added to anyone's history.")
+            if event.status is EventStatus.REJECTED:
+                st.caption("This event was not added to anyone's history.")
             return
         st.caption(provenance)
         st.info("Approved. Each participant's history now includes this event.")

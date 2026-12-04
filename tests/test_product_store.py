@@ -317,8 +317,10 @@ def test_version_three_upgrades_with_manual_provenance(tmp_path):
         after = dict(connection.execute("SELECT * FROM training_events").fetchone())
         assert after.pop("intake_source") == "manual"
         assert after.pop("reconstructed_from") is None
+        for column in ("amends", "superseded_by", "external_key", "external_ref"):
+            assert after.pop(column) is None
         assert after == before
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         connection.close()
 
@@ -429,7 +431,7 @@ def test_launch_count_does_not_change_followup(conn):
     results = []
     for count in (1, 999, None):
         event_id = store.save_draft(conn, draft(count))
-        store.approve_event(conn, event_id, 1)
+        store.approve_event(conn, event_id, 1, confirmed_separate_event=True)
         report = report_draft(event_id)
         results.append(evaluate(report))
         store.confirm_symptom_report(conn, report)

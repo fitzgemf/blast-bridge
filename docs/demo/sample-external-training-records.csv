@@ -1,0 +1,11 @@
+source_system,external_record_id,event_date,weapon,event_type,training_context,location,crew_name,physical_event_count,participant,position
+Demo Range Control (fictional),RANGE-0623-L3,2026-06-23,M142 HIMARS,weapon firing,annual training,Demo Range North,Launcher 3,10,Quinn Halloway,chief
+Demo Range Control (fictional),RANGE-0623-L3,2026-06-23,M142 HIMARS,weapon firing,annual training,Demo Range North,Launcher 3,10,Reese Calder,gunner
+Demo Range Control (fictional),RANGE-0623-L3,2026-06-23,M142 HIMARS,weapon firing,annual training,Demo Range North,Launcher 3,10,Emerson Tull,driver
+Demo Range Control (fictional),RANGE-0922-L1,2026-09-22,M142 HIMARS,weapon firing,CTC/large-scale exercise,Demo Range North,Launcher 1,9,Jordan Pike,chief
+Demo Range Control (fictional),RANGE-0922-L1,2026-09-22,M142 HIMARS,weapon firing,CTC/large-scale exercise,Demo Range North,Launcher 1,9,Avery Kestrel,gunner
+Demo Range Control (fictional),RANGE-0922-L1,2026-09-22,M142 HIMARS,weapon firing,CTC/large-scale exercise,Demo Range North,Launcher 1,9,Riley Marsh,driver
+Demo Range Control (fictional),RANGE-1110-L2,2026-11-10,M142 HIMARS,weapon firing,home station,Demo Range North,Launcher 2,,Casey Thorne,chief
+Demo Range Control (fictional),RANGE-1110-L2,2026-11-10,M142 HIMARS,weapon firing,home station,Demo Range North,Launcher 2,,Morgan Vale,gunner
+Demo Range Control (fictional),RANGE-1110-L2,2026-11-10,M142 HIMARS,weapon firing,home station,Demo Range North,Launcher 2,,Taylor Brook,driver
+Demo Range Control (fictional),RANGE-1112-L1,2026-11-12,M142 HIMARS,weapon firing,home station,Demo Range North,Launcher 1,4,Jordan Pyke,chief
