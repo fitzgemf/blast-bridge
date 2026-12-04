@@ -136,11 +136,15 @@ def test_correction_guards_and_rejection(conn, imported):
     assert error.value.existing_id == correction
     with pytest.raises(store.StoreError, match=f"decide correction {correction} first"):
         store.approve_event(conn, supplement_id, 1, confirmed_separate_event=True)
+    with pytest.raises(store.StoreError, match=f"decide correction {correction} first"):
+        store.reject_event(conn, supplement_id, 1)
     with pytest.raises(store.StoreError, match="changed"):
         store.approve_event(conn, correction, 2)
     store.reject_event(conn, correction, 1)
     assert store.get_event(conn, ORIGINAL) == original
     assert store.get_event(conn, supplement_id) == supplement
+    store.reject_event(conn, supplement_id, 1)
+    assert store.get_event(conn, supplement_id).status is EventStatus.REJECTED
 
 
 def test_duplicate_requires_explicit_confirmation(conn, imported):

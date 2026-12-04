@@ -9,6 +9,8 @@ from enum import StrEnum
 from io import StringIO
 from typing import Literal
 
+from pydantic import ValidationError
+
 from blastbridge.models.enums import EventType
 from blastbridge.models.reference import CanonicalWeapon
 from blastbridge.models.training_tempo import TrainingContext
@@ -46,7 +48,7 @@ MAX_BYTES = 1_000_000
 MAX_ROWS = 500
 
 type ImportStatus = Literal["ready", "needs_attention", "already_imported"]
-type ImportOutcome = Literal["created", "already_imported"]
+type ImportOutcome = Literal["created", "already_imported", "failed"]
 type RelatedRecord = tuple[str, EventStatus, tuple[str, ...]]
 type ImportRow = tuple[int, dict[str, str]]
 
@@ -297,6 +299,7 @@ def parse_import(
     catalog: Sequence[CanonicalWeapon],
     existing: Sequence[TrainingEvent],
     today: date,
+    conn: sqlite3.Connection | None = None,
 ) -> ImportPreview:
     """Validate bounded UTF-8 CSV input without writing to the store."""
     digest = hashlib.sha256(data).hexdigest()
@@ -355,19 +358,20 @@ def parse_import(
         message = f"CSV could not be read near line {reader.line_num}: {exc}"
         return invalid("invalid_csv", message, received)
 
-    imported = {
-        _external_key(
-            event.external_ref.source_system, event.external_ref.external_record_id
-        ): event.event_id
-        for event in existing
-        if event.external_ref is not None
-    }
     return ImportPreview(
         file_name=file_name,
         file_sha256=digest,
         rows_received=received,
         records=tuple(
-            _record(key, rows, people, catalog, existing, imported.get(key), today)
+            _record(
+                key,
+                rows,
+                people,
+                catalog,
+                existing,
+                store.find_external_event(conn, key) if conn is not None else None,
+                today,
+            )
             for key, rows in groups.items()
         ),
         file_findings=tuple(file_findings),
@@ -377,19 +381,19 @@ def parse_import(
 def commit_import(
     conn: sqlite3.Connection, preview: ImportPreview
 ) -> tuple[tuple[str, ImportOutcome, str], ...]:
-    """Save eligible records as drafts, relying on the store's unique external key."""
+    """Save eligible drafts and return an event ID or a failure message for each attempt."""
     results: list[tuple[str, ImportOutcome, str]] = []
     for record in preview.records:
         if record.status != "ready" or record.draft is None:
             continue
-        ref = ExternalRef(
-            source_system=record.source_system,
-            external_record_id=record.external_record_id,
-            file_name=preview.file_name,
-            file_sha256=preview.file_sha256,
-            rows=record.rows,
-        )
         try:
+            ref = ExternalRef(
+                source_system=record.source_system,
+                external_record_id=record.external_record_id,
+                file_name=preview.file_name,
+                file_sha256=preview.file_sha256,
+                rows=record.rows,
+            )
             event_id = store.save_draft(
                 conn,
                 record.draft,
@@ -402,6 +406,8 @@ def commit_import(
             if existing_id is None:
                 raise
             results.append((record.external_key, "already_imported", existing_id))
+        except (store.StoreError, ValidationError) as exc:
+            results.append((record.external_key, "failed", str(exc)))
         else:
             results.append((record.external_key, "created", event_id))
     return tuple(results)

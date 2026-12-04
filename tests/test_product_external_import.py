@@ -72,9 +72,54 @@ def test_sample_previews_related_records_and_only_commits_ready_drafts(conn, cat
         catalog=catalog,
         existing=[*approved, *imported],
         today=TODAY,
+        conn=conn,
     )
     assert refreshed.records[0].existing_event_id == first_commit[0][2]
     assert commit_import(conn, refreshed) == ()
+
+
+def test_preview_detects_rejected_import_even_without_evidence_sources(conn, catalog):
+    options = {
+        "people": DEMO_PEOPLE,
+        "catalog": catalog,
+        "existing": (),
+        "today": TODAY,
+        "conn": conn,
+    }
+    data = SAMPLE.read_bytes()
+    initial = parse_import(data, SAMPLE.name, **options)
+    _, _, event_id = commit_import(conn, initial)[0]
+    store.reject_event(conn, event_id, 1)
+
+    refreshed = parse_import(data, SAMPLE.name, **options)
+    assert refreshed.records[0].status == "already_imported"
+    assert refreshed.records[0].existing_event_id == event_id
+
+
+@pytest.mark.parametrize("failure", ["future date", "invalid provenance"])
+def test_commit_continues_after_record_failure(conn, catalog, failure):
+    preview = parse_import(
+        SAMPLE.read_bytes(),
+        SAMPLE.name,
+        people=DEMO_PEOPLE,
+        catalog=catalog,
+        existing=(),
+        today=TODAY,
+    )
+    first = preview.records[0]
+    assert first.draft is not None
+    if failure == "future date":
+        future = first.draft.model_copy(update={"event_date": date.max})
+        bad = first.model_copy(update={"draft": future})
+        expected_message = "event date cannot be in the future"
+    else:
+        bad = first.model_copy(update={"source_system": ""})
+        expected_message = "source_system"
+    edited_preview = preview.model_copy(update={"records": (bad, *preview.records[1:])})
+    results = commit_import(conn, edited_preview)
+    assert [outcome for _, outcome, _ in results] == ["failed", "created", "created"]
+    assert expected_message in results[0][2]
+    assert len(store.list_events(conn, EventStatus.DRAFT)) == 2
 
 
 @pytest.mark.parametrize(

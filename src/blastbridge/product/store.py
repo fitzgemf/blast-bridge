@@ -578,6 +578,7 @@ def update_draft(
 def reject_event(conn: sqlite3.Connection, event_id: str, revision: int) -> None:
     with _transaction(conn):
         _require_draft(conn, event_id, revision)
+        _require_unlocked_supplement(conn, event_id)
         conn.execute(
             "UPDATE training_events SET status = 'rejected', decided_at = ? WHERE event_id = ?",
             (_now(), event_id),

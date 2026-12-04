@@ -3116,9 +3116,13 @@ def render_import_results(
     by_key = {record.external_key: record for record in records}
     st.subheader("Review drafts")
     state = st.session_state
-    for external_key, outcome, event_id in results:
+    for external_key, outcome, detail in results:
         record = by_key[external_key]
         with st.container(border=True):
+            if outcome == "failed":
+                st.error(f"{record.external_record_id} · {detail}")
+                continue
+            event_id = detail
             status = "Created draft" if outcome == "created" else "Already imported"
             ui.compact_line(f"{status} · {record.external_record_id} · {event_id}")
             with st.container(horizontal=True):
@@ -3164,12 +3168,9 @@ def import_external_records() -> None:
             file_name,
             people=tuple(PEOPLE.values()),
             catalog=load_weapon_catalog(ROOT / "data/reference/weapons.json"),
-            existing=[
-                event
-                for status in EventStatus
-                for event in store.list_events(CONN, status, limit=-1)
-            ],
+            existing=evidence_sources(),
             today=date.today(),
+            conn=CONN,
         )
         ready = sum(record.status == "ready" for record in preview.records)
         attention = sum(record.status == "needs_attention" for record in preview.records)
