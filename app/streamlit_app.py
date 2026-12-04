@@ -64,14 +64,20 @@ from blastbridge.product.calendar_view import (
 from blastbridge.product.evidence import (
     Comparison,
     EvidenceReconstructionProposal,
+    ProposedChange,
     SharedEventCandidate,
     can_create_draft,
     compare_sources,
+    correction_block_reason,
     creation_block_reason,
+    possible_shared_events,
+    prepare_correction,
+    proposed_changes,
     resolve,
     to_draft,
 )
 from blastbridge.product.evidence_graph import evidence_map
+from blastbridge.product.external_import import ImportRecord, commit_import, parse_import
 from blastbridge.product.followup import (
     ABSENCE_NOTE,
     BOUNDARY_NOTE,
@@ -458,7 +464,10 @@ def open_form(
     event: TrainingEvent | None = None,
     on_date: date | None = None,
     mode: str | None = None,
+    *,
+    supplemental_for: str | None = None,
 ) -> None:
+    st.session_state["manual_supplement_for"] = supplemental_for
     st.session_state.pop("event_decision", None)
     st.session_state.pop("event_proposal", None)
     st.session_state.pop("event_proposal_metadata", None)
@@ -483,6 +492,26 @@ def open_review(event_id: str) -> None:
     st.session_state["last_decided"] = None
     st.session_state["review_shown"] = None
     st.switch_page(PAGES["review"])
+
+
+def open_resolution(
+    original_id: str,
+    *,
+    origin: Literal["unit", "person", "review", "record"],
+    supplement_id: str | None = None,
+) -> None:
+    st.session_state["resolve_original_id"] = original_id
+    st.session_state["resolve_origin"] = origin
+    st.session_state["resolve_return_record"] = st.session_state.get(
+        "review_event_id"
+    ) or st.session_state.get("last_decided")
+    st.session_state["resolve_supplement_id"] = supplement_id
+    st.switch_page(PAGES["resolve"])
+
+
+def open_import(*, from_resolution: bool = False) -> None:
+    st.session_state["import_from_resolution"] = from_resolution
+    st.switch_page(PAGES["import"])
 
 
 def open_history(person_id: str) -> None:
@@ -1840,7 +1869,12 @@ def render_intake_proposal(
             st.image(source_image, width=320)
             st.caption("AI transcription — compare with the source image before approving")
         approve_col = edit_col = save_col = discard_col = ui.actions()
-        approve = approve_col.button("Approve event", disabled=result.draft is None, type="primary")
+        supplemental_for = st.session_state.get("manual_supplement_for")
+        approve = False
+        if supplemental_for is None:
+            approve = approve_col.button(
+                "Approve event", disabled=result.draft is None, type="primary"
+            )
         save = save_col.button("Save for later", disabled=result.draft is None)
         edit = edit_col.button("Edit", type="tertiary")
         if (approve or save) and result.draft is not None:
@@ -1864,6 +1898,10 @@ def render_intake_proposal(
                     st.session_state.setdefault("ai_drafts", {})[decision.event_id] = metadata
                 clear_ai_state()
                 st.session_state.pop("f_ai_pending", None)
+                if supplemental_for is not None:
+                    st.session_state.pop("manual_supplement_for")
+                    st.session_state["resolve_supplement_id"] = decision.event_id
+                    st.switch_page(PAGES["resolve"])
                 st.session_state["event_decision"] = decision
                 st.rerun()
         if edit:
@@ -1907,6 +1945,10 @@ def new_event() -> None:
     editing = st.session_state.get("editing_event_id")
 
     header("Log training event", "Record what the crew physically did.")
+    if st.session_state.get("manual_supplement_for"):
+        if ui.action("← Resolve supplemental evidence", "manual-supplement-back"):
+            st.session_state.pop("manual_supplement_for", None)
+            st.switch_page(PAGES["resolve"])
     decision = st.session_state.get("event_decision")
     if decision is not None:
         if decision.error:
@@ -2124,35 +2166,148 @@ def reconstruction_provenance(event: TrainingEvent) -> str | None:
     if event.reconstructed_from:
         return "Reconstructed from " + ", ".join(event.reconstructed_from)
     replacement = store.live_reconstruction_for_source(CONN, event.event_id)
-    if replacement is not None:
+    if replacement is not None and replacement.amends is None:
         status = DRAFT_STATUS if replacement.status is EventStatus.DRAFT else APPROVED_STATUS
         return f"Replaced by reconstruction {replacement.event_id} ({status})"
     return None
 
 
-def status_pill(event: TrainingEvent) -> str:
+def correction_awaiting_review(original_id: str) -> TrainingEvent | None:
+    return next(
+        (
+            event
+            for event in store.list_events(CONN, EventStatus.DRAFT, limit=-1)
+            if event.amends == original_id
+        ),
+        None,
+    )
+
+
+def status_pill(status: EventStatus) -> str:
     return {
         EventStatus.DRAFT: f'<span class="bb-pill draft">{DRAFT_STATUS}</span>',
         EventStatus.APPROVED: f'<span class="bb-pill approved">{APPROVED_STATUS}</span>',
         EventStatus.REJECTED: f'<span class="bb-pill">{REJECTED_STATUS}</span>',
         EventStatus.SUPERSEDED: '<span class="bb-pill">Superseded</span>',
-    }[event.status]
+    }[status]
 
 
-def decide(action: str, event: TrainingEvent) -> None:
+def decide(action: str, event: TrainingEvent, *, confirmed_separate: bool = False) -> None:
     try:
         if action == "approve":
             store.approve_event(
-                CONN, event.event_id, event.revision, confirmed_separate_event=False
+                CONN, event.event_id, event.revision, confirmed_separate_event=confirmed_separate
             )
         else:
             store.reject_event(CONN, event.event_id, event.revision)
+    except store.PossibleDuplicateOfApproved as exc:
+        st.session_state["duplicate_review"] = (event.event_id, event.revision, exc.event_ids)
+        st.session_state["review_event_id"] = event.event_id
+        st.session_state["review_notice"] = str(exc)
+        st.rerun()
     except (store.StoreError, sqlite3.Error) as exc:
         st.session_state["review_notice"] = f"Decision was not saved: {exc}"
     else:
+        st.session_state.pop("duplicate_review", None)
         st.session_state["last_decided"] = event.event_id
     st.session_state["review_event_id"] = None
     st.rerun()
+
+
+def review_duplicate_options(event: TrainingEvent) -> tuple[bool, bool]:
+    match = st.session_state.get("duplicate_review")
+    if not match or match[:2] != (event.event_id, event.revision):
+        return False, False
+    with st.container(key="review-duplicate-options", border=True):
+        st.subheader("Possible duplicate of an approved record")
+        for original_id in match[2]:
+            try:
+                original = store.get_event(CONN, original_id)
+            except store.StoreError:
+                ui.compact_line(f"{original_id} is no longer available.", muted=True)
+                continue
+            ui.compact_line(
+                f"{original_id} · {original.draft.weapon_name} · "
+                f"{original.draft.event_date:%d %b %Y}"
+            )
+            if st.button("Use as supplemental evidence", key=f"duplicate-use-{original_id}"):
+                open_resolution(original_id, origin="record", supplement_id=event.event_id)
+        confirmed = st.checkbox(
+            "This is a separate training event", key=f"separate-{event.event_id}-{event.revision}"
+        )
+    return True, confirmed
+
+
+def render_record_history(event: TrainingEvent) -> None:
+    with st.expander("Record history"):
+        try:
+            history = store.record_history(CONN, event.event_id)
+        except store.StoreError as exc:
+            st.caption(str(exc))
+            return
+        for entry in history.entries:
+            st.markdown(
+                f"{status_pill(entry.status)} &nbsp; <strong>{escape(entry.event_id)}</strong>",
+                unsafe_allow_html=True,
+            )
+            ui.compact_line(
+                provenance_text(entry.intake_source, entry.status, entry.superseded_by),
+                muted=True,
+            )
+            if entry.external_ref is not None:
+                ui.compact_line(ui.import_reference_text(entry.external_ref), muted=True)
+            timestamps = f"Created {entry.created_at}"
+            if entry.decided_at is not None:
+                timestamps += f" · Decided {entry.decided_at}"
+            st.caption(timestamps)
+            if entry.changes:
+                render_field_changes(entry.changes, "Before", "After")
+        st.caption(
+            "Only data BlastBridge captured is shown; "
+            "reviewer identity is not recorded in this demo."
+        )
+
+
+def render_field_changes(
+    changes: Sequence[store.RecordChange | ProposedChange], before: str, after: str
+) -> None:
+    catalog = weapons()
+    st.dataframe(
+        [
+            {
+                "Field": evidence_field_label(change.field, change.label),
+                before: ui.evidence_display(change.field, change.before, catalog),
+                after: ui.evidence_display(change.field, change.after, catalog),
+            }
+            for change in changes
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
+def render_correction_review(event: TrainingEvent) -> None:
+    if event.amends is None:
+        return
+    supplement_id = next(
+        (source_id for source_id in event.reconstructed_from or () if source_id != event.amends),
+        None,
+    )
+    if supplement_id is None:
+        st.warning("This correction is missing its supplemental record.")
+        return
+    st.info(f"Correction of {event.amends} using {supplement_id}")
+    try:
+        original = store.get_event(CONN, event.amends)
+        supplement = store.get_event(CONN, supplement_id)
+        proposal = prepare_correction(original, supplement)
+    except (store.StoreError, ValueError) as exc:
+        st.warning(str(exc))
+        return
+    changes = proposed_changes(original, event.draft, proposal)
+    render_field_changes(
+        [change for change in changes if change.before != change.after], "Before", "After"
+    )
 
 
 def training_crew_rows(draft: TrainingEventDraft) -> None:
@@ -2183,17 +2338,45 @@ def show_decision(event_id: str) -> None:
     )
     with st.container(key="decision-summary"):
         st.markdown(
-            f"{status_pill(event)} &nbsp; **{escape(d.weapon_name)}** · "
+            f"{status_pill(event.status)} &nbsp; **{escape(d.weapon_name)}** · "
             f"{d.event_date:%d %b %Y} · <small>{escape(event.event_id)}</small>",
             unsafe_allow_html=True,
         )
-        if event.status is not EventStatus.APPROVED:
-            st.caption(provenance)
-            if event.status is EventStatus.REJECTED:
-                st.caption("This event was not added to anyone's history.")
+        if event.status is EventStatus.SUPERSEDED:
+            st.caption(
+                f"Replaced by approved correction {event.superseded_by}; "
+                "retained as original evidence, not counted."
+            )
+            current = event
+            while current.superseded_by:
+                current = store.get_event(CONN, current.superseded_by)
+            if current.event_id != event.event_id and st.button("Open current record"):
+                open_review(current.event_id)
+            render_record_history(event)
             return
         st.caption(provenance)
-        st.info("Approved. Each participant's history now includes this event.")
+        if event.external_ref is not None:
+            ui.compact_line(ui.import_reference_text(event.external_ref), muted=True)
+        if event.status is not EventStatus.APPROVED:
+            st.caption("This event was not added to anyone's history.")
+            render_record_history(event)
+            return
+        if event.amends:
+            st.info(
+                f"{event.amends} superseded and retained as evidence; "
+                f"history now uses {event.event_id}."
+            )
+        else:
+            st.info("Approved. Each participant's history now includes this event.")
+        missing = ui.missing_training_information(d)
+        ui.compact_line(f"Missing information · {', '.join(missing) if missing else 'None found'}")
+        replacement = correction_awaiting_review(event.event_id)
+        if replacement is not None:
+            st.caption(f"Correction {replacement.event_id} awaiting review")
+            if st.button("Open", key=f"open-correction-{replacement.event_id}"):
+                open_review(replacement.event_id)
+        elif st.button("Resolve with supplemental evidence", type="primary"):
+            open_resolution(event.event_id, origin="record")
         st.write(f"{label(d.training_context)} · {d.location_unit or 'Location not recorded'}")
         training_crew_rows(d)
         members = [m for crew in d.crews for m in crew.members]
@@ -2202,6 +2385,7 @@ def show_decision(event_id: str) -> None:
             for col, m in zip(st.columns(len(row)), row, strict=True):
                 if col.button(f"View {PEOPLE[m.person_id].display_name}", key=f"h-{m.person_id}"):
                     open_history(m.person_id)
+        render_record_history(event)
 
 
 def review() -> None:
@@ -2255,7 +2439,7 @@ def review() -> None:
     st.session_state["review_shown"] = (event.event_id, event.revision)
 
     st.markdown(
-        f"{status_pill(event)} &nbsp; <small>{escape(event.event_id)}</small>",
+        f"{status_pill(event.status)} &nbsp; <small>{escape(event.event_id)}</small>",
         unsafe_allow_html=True,
     )
     st.caption(
@@ -2273,6 +2457,11 @@ def review() -> None:
                 [{"Field": key, "Origin": value} for key, value in metadata["origins"].items()],
                 hide_index=True,
             )
+
+    if event.external_ref is not None:
+        ui.compact_line(ui.import_reference_text(event.external_ref), muted=True)
+    render_correction_review(event)
+    duplicate_blocked, confirmed_separate = review_duplicate_options(event)
 
     known_links = sum(
         c.physical_event_count * len(c.members)
@@ -2319,14 +2508,21 @@ def review() -> None:
 
     # Keys carry the revision on screen: a click made on an older revision does not fire here.
     key = f"{event.event_id}-r{event.revision}"
-    a, b, c, _ = st.columns([1.3, 1, 1, 3])
-    if a.button("Approve", type="primary", key=f"approve-{key}"):
-        decide("approve", event)
+    a, b, c, _ = st.columns([1.65, 1, 1, 2.65])
+    approval_label = "Approve correction" if event.amends else "Approve"
+    if a.button(
+        approval_label,
+        type="primary",
+        key=f"approve-{key}",
+        disabled=duplicate_blocked and not confirmed_separate,
+    ):
+        decide("approve", event, confirmed_separate=confirmed_separate)
     if b.button("Edit", key=f"edit-{key}"):
         open_form(event)
     with c.container(key=f"reject-action-{key}"):
         if st.button("Reject draft", key=f"reject-{key}"):
             decide("reject", event)
+    render_record_history(event)
 
 
 def followup_card(result: FollowUp) -> None:
@@ -2610,9 +2806,416 @@ def followup() -> None:
         guidance_resources()
 
 
+def evidence_sources() -> list[TrainingEvent]:
+    return [
+        *store.list_events(CONN, EventStatus.DRAFT, limit=-1),
+        *store.list_events(CONN, EventStatus.APPROVED, limit=-1),
+    ]
+
+
+def go_back_from_resolution(original_id: str) -> None:
+    state = st.session_state
+    origin = state.get("resolve_origin")
+    if origin == "unit":
+        st.switch_page(PAGES["unit"])
+    elif origin == "person":
+        st.switch_page(PAGES["person"])
+    elif origin == "record":
+        open_review(state.get("resolve_return_record") or original_id)
+    else:
+        st.switch_page(PAGES["inbox"])
+
+
+def correction_choice_key(
+    original: TrainingEvent, supplement: TrainingEvent, field_name: str
+) -> str:
+    return (
+        f"correction-choice-{original.event_id}-{original.revision}-"
+        f"{supplement.event_id}-{supplement.revision}-{field_name}"
+    )
+
+
+def render_correction_comparison(
+    original: TrainingEvent,
+    supplement: TrainingEvent,
+    proposal: EvidenceReconstructionProposal,
+    candidate: SharedEventCandidate,
+) -> None:
+    source_labels = {
+        event.event_id: event.external_ref.source_system if event.external_ref else event.event_id
+        for event in (original, supplement)
+    }
+    field_options = tuple(field for field in proposal.fields if field.options)
+    for item in field_options:
+        key = correction_choice_key(original, supplement, item.field)
+        choice = st.session_state.get(key)
+        if choice in {option.key for option in item.options}:
+            proposal = resolve(proposal, item.field, choice)
+    reason = correction_block_reason(proposal, original, supplement)
+    replacement = store.live_reconstruction_for_source(CONN, supplement.event_id)
+    if replacement is not None:
+        reason = f"Supplemental record is already used by {replacement.event_id}."
+    draft = None
+    if reason is None:
+        try:
+            draft = to_draft(proposal)
+        except ValidationError as exc:
+            reason = " ".join(item["msg"] for item in exc.errors())
+    changes = (
+        {change.field: change for change in proposed_changes(original, draft, proposal)}
+        if draft is not None
+        else {}
+    )
+    catalog = weapons()
+    comparison = proposal.comparison
+    comparison_rows = {row.field: row for row in comparison.rows}
+    swapped = comparison.source_ids[0] != original.event_id
+    with st.container(key="resolve-comparison"):
+        st.subheader("Compare and resolve")
+        show_unchanged = st.checkbox(
+            "Show unchanged fields", key=f"resolution-unchanged-{original.event_id}"
+        )
+        widths = [1.55, 1, 1, 1, 1.35]
+        columns = st.columns(widths)
+        for column, heading in zip(
+            columns, ("Field", "Original", "Supplemental", "Proposed", "Evidence"), strict=True
+        ):
+            with column:
+                ui.section_label(heading)
+        for index, item in enumerate(proposal.fields):
+            row = comparison_rows[item.field]
+            before, supplemental = (
+                (row.value_b, row.value_a) if swapped else (row.value_a, row.value_b)
+            )
+            change = changes.get(item.field)
+            proposed_value = change.after if change else item.value
+            pending = item.state == "UNRESOLVED"
+            if (
+                not show_unchanged
+                and not item.options
+                and proposed_value is not None
+                and before == proposed_value
+            ):
+                continue
+            value = (
+                "Choose a source"
+                if pending
+                else ui.evidence_display(item.field, proposed_value, catalog)
+            )
+            tone = ""
+            if pending:
+                tag, tone = "Conflict: choose", "conflict"
+            elif item.value is None:
+                tag, tone = "Still Unknown", "unknown"
+            elif (change and change.kind == "ADDED") or (
+                before is None and item.field.startswith(("crew:", "member:"))
+            ):
+                tag = "Added"
+            elif before is None:
+                evidence = ", ".join(source_labels[key] for key in item.contributing_source_ids)
+                tag, tone = f"Documented by {evidence}", "documented"
+            elif item.state == "HUMAN_RESOLVED":
+                tag = "Human choice"
+            else:
+                tag = "Unchanged"
+            with st.container(key=f"resolve-field-{index}"):
+                cols = st.columns(widths, vertical_alignment="center")
+                entries = (
+                    evidence_field_label(item.field, item.label),
+                    ui.evidence_display(item.field, before, catalog),
+                    ui.evidence_display(item.field, supplemental, catalog),
+                    value,
+                )
+                for column, entry in zip(cols[:4], entries, strict=True):
+                    with column:
+                        ui.compact_line(entry)
+                with cols[4]:
+                    st.markdown(
+                        f'<span class="bb-pill {tone}">{escape(tag)}</span>',
+                        unsafe_allow_html=True,
+                    )
+                if item.options:
+                    options = {
+                        option.key: (
+                            "Keep Unknown"
+                            if option.key == "unknown"
+                            else (
+                                f"{source_labels[option.key]} · "
+                                f"{ui.evidence_display(item.field, option.value, catalog)}"
+                            )
+                        )
+                        for option in item.options
+                    }
+                    st.radio(
+                        f"Choose {evidence_field_label(item.field, item.label)}",
+                        tuple(options),
+                        index=None,
+                        format_func=options.__getitem__,
+                        key=correction_choice_key(original, supplement, item.field),
+                        horizontal=True,
+                    )
+    with st.expander("Evidence map"):
+        render_source_comparison(
+            comparison,
+            candidate,
+            None,
+            {person_id: person.display_name for person_id, person in PEOPLE.items()},
+            catalog,
+        )
+    if reason:
+        st.warning(reason)
+    st.caption("Creates a draft only. The approved record is unchanged until a reviewer approves.")
+    if st.button("Create correction draft", type="primary", disabled=draft is None):
+        if draft is None:
+            return
+        try:
+            event_id = store.save_correction_draft(
+                CONN,
+                original_id=original.event_id,
+                supplement_id=supplement.event_id,
+                supplement_revision=supplement.revision,
+                draft=draft,
+            )
+        except (store.StoreError, sqlite3.Error) as exc:
+            st.error(str(exc))
+        else:
+            open_review(event_id)
+
+
+def resolve_evidence() -> None:
+    state = st.session_state
+    with st.container(key="resolve-workspace"):
+        ui.brand("Resolve with supplemental evidence")
+        original_id = state.get("resolve_original_id")
+        if not original_id:
+            st.caption("Open an approved training record to begin.")
+            st.page_link(PAGES["inbox"], label="Back to Review")
+            return
+        back = {
+            "unit": "Unit Intelligence",
+            "person": "Person",
+            "record": "Training record",
+        }.get(state.get("resolve_origin"), "Review")
+        if ui.action(f"← {back}", "resolve-back"):
+            go_back_from_resolution(original_id)
+        try:
+            original = store.get_event(CONN, original_id)
+        except store.StoreError as exc:
+            st.warning(str(exc))
+            return
+        data = original.draft
+        with st.container(key="resolve-original", border=True):
+            st.subheader(f"Original record · {original.event_id}")
+            ui.field_grid(
+                (
+                    ("Weapon", data.weapon_name),
+                    ("Date", f"{data.event_date:%d %b %Y}"),
+                    ("Activity", label(data.event_type)),
+                    ("Training context", label(data.training_context)),
+                    ("Location", data.location_unit or "Unknown"),
+                )
+            )
+            missing = ui.missing_training_information(data)
+            if missing:
+                st.caption(f"Missing information · {', '.join(missing)}")
+        if original.status is not EventStatus.APPROVED:
+            st.warning("The original record is no longer approved.")
+            if st.button("Open record"):
+                open_review(original_id)
+            return
+        existing = correction_awaiting_review(original_id)
+        if existing is not None:
+            st.info(f"Correction {existing.event_id} awaiting review")
+            if st.button("Open correction draft", type="primary"):
+                open_review(existing.event_id)
+            return
+
+        st.subheader("Supplemental evidence")
+        sources = evidence_sources()
+        by_id = {source.event_id: source for source in sources}
+        related = {}
+        for candidate in possible_shared_events(sources):
+            if original_id not in candidate.source_ids:
+                continue
+            supplement_id = next(key for key in candidate.source_ids if key != original_id)
+            source = by_id[supplement_id]
+            if source.status is EventStatus.DRAFT and not (
+                source.amends or source.reconstructed_from
+            ):
+                related[supplement_id] = candidate
+
+        if not related:
+            st.caption("No related supplemental drafts are awaiting review.")
+            with st.container(horizontal=True):
+                if st.button("Import external records", type="primary"):
+                    open_import(from_resolution=True)
+                if st.button("Record supplemental event"):
+                    open_form(
+                        on_date=data.event_date, mode="Enter manually", supplemental_for=original_id
+                    )
+            return
+        for supplement_id in related:
+            source = by_id[supplement_id]
+            ref = source.external_ref
+            detail = (
+                ui.import_reference_text(ref)
+                if ref
+                else short_provenance(source.intake_source, source.status)
+            )
+            if ui.row(
+                f"{supplement_id} · {source.draft.weapon_name}",
+                detail,
+                key=f"resolve-supplement-{supplement_id}",
+            ):
+                state["resolve_supplement_id"] = supplement_id
+        selected = state.get("resolve_supplement_id")
+        if selected not in related:
+            st.caption("Select a supplemental draft to compare the records.")
+            return
+        supplement = by_id[selected]
+        try:
+            proposal = prepare_correction(original, supplement)
+        except ValueError as exc:
+            st.warning(str(exc))
+        else:
+            render_correction_comparison(original, supplement, proposal, related[selected])
+
+
+def capture_import_file() -> None:
+    upload = st.session_state.get("external-csv-file")
+    st.session_state["external_import_input"] = (upload.name, upload.getvalue()) if upload else None
+    st.session_state.pop("external_import_results", None)
+
+
+def render_import_record(record: ImportRecord) -> None:
+    captions = {
+        "ready": ("Ready for review", "approved"),
+        "needs_attention": ("Needs attention", "medical"),
+        "already_imported": ("Already imported", "muted"),
+    }
+    title, tone = captions[record.status]
+    with st.container(border=True):
+        st.markdown(f'<span class="bb-pill {tone}">{title}</span>', unsafe_allow_html=True)
+        ui.compact_line(f"{record.source_system} · {record.external_record_id}")
+        if record.draft:
+            data = record.draft
+            crews = ", ".join(crew.crew_name for crew in data.crews)
+            ui.compact_line(f"{data.event_date:%d %b %Y} · {data.weapon_name} · {crews}")
+        if record.unknown_fields:
+            st.caption(f"Unknown · {', '.join(record.unknown_fields)}")
+        for item in record.findings:
+            ui.compact_line(f"Row {item.row} · {item.message}")
+        for event_id, status, _ in record.related:
+            if event_id != record.existing_event_id:
+                st.caption(f"Possible same event as {event_id} ({status.value})")
+
+
+def render_import_results(
+    records: Sequence[ImportRecord], results: Sequence[tuple[str, str, str]]
+) -> None:
+    by_key = {record.external_key: record for record in records}
+    st.subheader("Review drafts")
+    state = st.session_state
+    for external_key, outcome, event_id in results:
+        record = by_key[external_key]
+        with st.container(border=True):
+            status = "Created draft" if outcome == "created" else "Already imported"
+            ui.compact_line(f"{status} · {record.external_record_id} · {event_id}")
+            with st.container(horizontal=True):
+                if st.button("Open in Review", key=f"import-open-{event_id}"):
+                    open_review(event_id)
+                for original_id, record_status, _ in record.related:
+                    if record_status is EventStatus.APPROVED and st.button(
+                        f"Resolve {original_id}", key=f"import-resolve-{event_id}-{original_id}"
+                    ):
+                        if (
+                            state.get("import_from_resolution")
+                            and state.get("resolve_original_id") == original_id
+                        ):
+                            state["resolve_supplement_id"] = event_id
+                            st.switch_page(PAGES["resolve"])
+                        open_resolution(original_id, origin="review", supplement_id=event_id)
+
+
+def import_external_records() -> None:
+    state = st.session_state
+    with st.container(key="import-workspace"):
+        ui.brand("Import external records")
+        from_resolution = state.get("import_from_resolution", False)
+        back = "Resolve supplemental evidence" if from_resolution else "Review"
+        if ui.action(f"← {back}", "external-import-back"):
+            st.switch_page(PAGES["resolve" if from_resolution else "inbox"])
+        st.file_uploader(
+            "Training records CSV",
+            type=("csv",),
+            key="external-csv-file",
+            on_change=capture_import_file,
+        )
+        if st.button("Use fictional sample file"):
+            sample = ROOT / "docs/demo/sample-external-training-records.csv"
+            state["external_import_input"] = (sample.name, sample.read_bytes())
+            state.pop("external_import_results", None)
+        selection = state.get("external_import_input")
+        if selection is None:
+            return
+        file_name, data = selection
+        preview = parse_import(
+            data,
+            file_name,
+            people=tuple(PEOPLE.values()),
+            catalog=load_weapon_catalog(ROOT / "data/reference/weapons.json"),
+            existing=[
+                event
+                for status in EventStatus
+                for event in store.list_events(CONN, status, limit=-1)
+            ],
+            today=date.today(),
+        )
+        ready = sum(record.status == "ready" for record in preview.records)
+        attention = sum(record.status == "needs_attention" for record in preview.records)
+        imported = sum(record.status == "already_imported" for record in preview.records)
+        tiles = (
+            ("Records received", len(preview.records)),
+            ("Ready for review", ready),
+            ("Needs attention", attention),
+            ("Already imported", imported),
+        )
+        cards = "".join(ui.summary_tile_html(title, str(value), "") for title, value in tiles)
+        st.markdown(f'<div class="bb-history-tiles">{cards}</div>', unsafe_allow_html=True)
+        sources = ", ".join(sorted({record.source_system for record in preview.records}))
+        source_label = sources or "External CSV"
+        ui.compact_line(
+            f"{source_label} · {preview.file_name} · SHA-256 {preview.file_sha256[:12]}",
+            muted=True,
+        )
+        for finding in preview.file_findings:
+            prefix = f"Row {finding.row} · " if finding.row is not None else ""
+            st.warning(prefix + finding.message)
+        saved = state.get("external_import_results")
+        if saved and saved[0] == preview.file_sha256:
+            render_import_results(preview.records, saved[1])
+        for record in preview.records:
+            render_import_record(record)
+        st.caption("Imported records are drafts; nothing enters history without approval.")
+        if st.button(
+            f"Create {ready} review {'draft' if ready == 1 else 'drafts'}",
+            type="primary",
+            disabled=not ready,
+        ):
+            try:
+                results = commit_import(CONN, preview)
+            except (store.StoreError, sqlite3.Error) as exc:
+                st.error(str(exc))
+            else:
+                state["external_import_results"] = (preview.file_sha256, results)
+                st.rerun()
+
+
 def inbox() -> None:
     ui.brand("Review")
     st.caption("Saved items awaiting a decision")
+    if st.button("Import external records", type="primary"):
+        open_import()
     training, guidance = st.tabs(["Training drafts", "Follow-up"])
     with training:
         drafts = store.list_events(CONN, EventStatus.DRAFT, limit=-1)
@@ -2623,8 +3226,13 @@ def inbox() -> None:
             crew_text = f"{len(d.crews)} {'crew' if len(d.crews) == 1 else 'crews'}"
             if ui.row(
                 f"{d.event_date.day} {d.event_date:%b} · {d.weapon_name} · {crew_text}",
-                reconstruction_provenance(event)
-                or short_provenance(event.intake_source, event.status),
+                (
+                    f"Imported · {event.external_ref.source_system} · "
+                    f"{event.external_ref.external_record_id}"
+                    if event.external_ref is not None
+                    else reconstruction_provenance(event)
+                    or short_provenance(event.intake_source, event.status)
+                ),
                 state="Awaiting approval",
                 tone="violet",
                 key=f"inbox-{event.event_id}",
@@ -2750,19 +3358,23 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
     )
 
 
-def unit_event_row(event: TrainingEvent, key: str) -> None:
+def unit_event_row(
+    event: TrainingEvent, key: str, *, can_resolve: bool = False, supplement_id: str | None = None
+) -> None:
     draft = event.draft
     crews = ", ".join(crew.crew_name for crew in draft.crews)
     with st.container(key=f"unit-event-{key}-{event.event_id}"):
-        details, action = st.columns([4, 1], vertical_alignment="center")
+        details, action = st.columns([3, 1.5], vertical_alignment="center")
         with details:
             ui.compact_line(
                 f"{draft.event_date:%d %b %Y} · {draft.weapon_name} · {label(event.status)}"
             )
             ui.compact_line(f"{event.event_id} · {crews}", muted=True)
-        with action:
+        with action, st.container(horizontal=True, horizontal_alignment="right"):
             if st.button("Open record", key=f"unit-open-{key}-{event.event_id}"):
                 open_review(event.event_id)
+            if can_resolve and st.button("Resolve", key=f"unit-resolve-{key}-{event.event_id}"):
+                open_resolution(event.event_id, origin="unit", supplement_id=supplement_id)
 
 
 def unit_shared_events(overview: UnitOverview) -> None:
@@ -2776,8 +3388,16 @@ def unit_shared_events(overview: UnitOverview) -> None:
             st.caption("A source record is no longer available.")
             continue
         ui.compact_line(f"{first.event_id} + {second.event_id}")
-        for source in (first, second):
-            unit_event_row(source, f"shared-{candidate.key}")
+        for source, other in ((first, second), (second, first)):
+            can_resolve = (
+                source.status is EventStatus.APPROVED and other.status is EventStatus.DRAFT
+            )
+            unit_event_row(
+                source,
+                f"shared-{candidate.key}",
+                can_resolve=can_resolve,
+                supplement_id=other.event_id if can_resolve else None,
+            )
         if st.toggle("Compare records", key=f"unit-compare-{candidate.key}"):
             comparison = compare_sources(first, second)
             weapon_names = {
@@ -2822,7 +3442,11 @@ def unit_finding_details(
             except store.StoreError:
                 ui.compact_line(f"{event_id} is no longer available.", muted=True)
             else:
-                unit_event_row(event, finding.code)
+                can_resolve = event.status is EventStatus.APPROVED and finding.code in (
+                    "unknown_activity_count",
+                    "location_not_recorded",
+                )
+                unit_event_row(event, finding.code, can_resolve=can_resolve)
 
 
 def toggle_unit_finding(key: str) -> None:
@@ -3433,6 +4057,18 @@ PAGES = {
     ),
     "review": st.Page(
         review, title="Training record", icon=":material/fact_check:", visibility="hidden"
+    ),
+    "resolve": st.Page(
+        resolve_evidence,
+        title="Resolve supplemental evidence",
+        url_path="resolve",
+        visibility="hidden",
+    ),
+    "import": st.Page(
+        import_external_records,
+        title="Import external records",
+        url_path="import",
+        visibility="hidden",
     ),
     "followup": st.Page(
         followup, title="Follow-up", icon=":material/assignment_ind:", visibility="hidden"

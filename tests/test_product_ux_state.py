@@ -14,7 +14,7 @@ from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.evidence import Signal
 from blastbridge.product.followup import FollowUpState
 from blastbridge.product.image_intake import load_image_replay
-from blastbridge.product.models import EventStatus
+from blastbridge.product.models import EventStatus, ExternalRef
 from blastbridge.product.occupational_history import MonthCoverage
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
@@ -40,9 +40,27 @@ def test_navigation_sections_cover_visible_and_nested_pages(ui):
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
+        "resolve": "inbox",
+        "import": "inbox",
     }
     assert {page: ui.navigation_section(page) for page in expected} == expected
     assert ui.navigation_section("unknown") is None
+
+
+def test_record_missing_information_and_import_provenance(ui):
+    draft = dict(DEMO_EVENTS)["EVT-DEMO-03"].model_copy(update={"location_unit": None})
+    assert ui.missing_training_information(draft) == (
+        "Launcher 3 activity count: Unknown",
+        "Location: Unknown",
+    )
+    ref = ExternalRef(
+        source_system="Range Control",
+        external_record_id="R-17",
+        file_name="sample.csv",
+        file_sha256="0" * 64,
+        rows=(2, 3),
+    )
+    assert ui.import_reference_text(ref) == "Range Control · R-17 · sample.csv · rows 2, 3"
 
 
 def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):

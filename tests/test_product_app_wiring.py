@@ -1,10 +1,15 @@
 """Regression coverage for the app's evidence and history wiring."""
 
 import ast
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
+from streamlit.util import calc_hash
+
+from blastbridge.product import store
+from blastbridge.product.models import EventStatus
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -138,3 +143,114 @@ def test_unit_page_is_visible_after_home_and_shares_the_unit_overview() -> None:
     assert calls.count("build_unit_overview") == 1
     assert "all_readiness" in calls
     assert "trailing_period" in calls
+
+
+def _demo_app(tmp_path, monkeypatch):
+    db_path = tmp_path / "resolution.sqlite"
+    monkeypatch.setenv("BLASTBRIDGE_DB", str(db_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.syspath_prepend(str(ROOT / "app"))
+    at = AppTest.from_file(str(ROOT / "app/streamlit_app.py"), default_timeout=60)
+    at.session_state["analysis_as_of"] = date(2026, 10, 19)
+    at.run()
+    assert not at.exception
+    return at, db_path
+
+
+def _show_callable_page(at, path):
+    # AppTest.switch_page accepts file-based pages. Callable pages use the URL-path hash.
+    at._page_hash = calc_hash(path)
+    at.run()
+    at._page_hash = ""
+    assert not at.exception
+
+
+def _button(at, label):
+    return next(button for button in at.button if button.label == label)
+
+
+def _import_sample(at):
+    _button(at, "Use fictional sample file").click().run()
+    assert not at.exception
+    preview = " ".join(item.value for item in at.markdown)
+    assert 'Ready for review</div><div class="bb-history-value">3' in preview
+    assert 'Needs attention</div><div class="bb-history-value">1' in preview
+    _button(at, "Create 3 review drafts").click().run()
+    assert not at.exception
+
+
+def test_resolution_pages_registered_and_return_to_entry_points():
+    tree = ast.parse((ROOT / "app/streamlit_app.py").read_text(encoding="utf-8"))
+    pages = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "PAGES" for target in node.targets)
+    )
+    assert isinstance(pages, ast.Dict)
+    registered = {
+        key.value: value
+        for key, value in zip(pages.keys, pages.values, strict=True)
+        if isinstance(key, ast.Constant)
+    }
+    for path in ("resolve", "import"):
+        page = registered[path]
+        assert isinstance(page, ast.Call)
+        options = {arg.arg: ast.literal_eval(arg.value) for arg in page.keywords}
+        assert options["url_path"] == path
+        assert options["visibility"] == "hidden"
+    callbacks = {
+        node.name: ast.unparse(node) for node in tree.body if isinstance(node, ast.FunctionDef)
+    }
+    assert "PAGES['unit']" in callbacks["go_back_from_resolution"]
+    assert "PAGES['person']" in callbacks["go_back_from_resolution"]
+    assert "open_review(" in callbacks["go_back_from_resolution"]
+    assert "'resolve' if from_resolution else 'inbox'" in callbacks["import_external_records"]
+
+
+def test_sample_import_and_correction_approval_update_history(tmp_path, monkeypatch):
+    at, db_path = _demo_app(tmp_path, monkeypatch)
+    at.session_state["resolve_original_id"] = "EVT-DEMO-03"
+    at.session_state["resolve_origin"] = "unit"
+    _show_callable_page(at, "resolve")
+    assert _button(at, "← Unit Intelligence")
+    _button(at, "Import external records").click().run()
+    assert _button(at, "← Resolve supplemental evidence")
+
+    _import_sample(at)
+    _button(at, "Resolve EVT-DEMO-03").click().run()
+    assert not at.exception
+    assert _button(at, "← Unit Intelligence")
+    assert any("Documented by Demo Range Control" in item.value for item in at.markdown)
+    _button(at, "Create correction draft").click().run()
+    assert not at.exception
+    _button(at, "Approve correction").click().run()
+    assert not at.exception
+    with closing(store.connect(db_path)) as conn:
+        original = store.get_event(conn, "EVT-DEMO-03")
+        assert original.status is EventStatus.SUPERSEDED
+        history = store.member_history(conn, "FIC-010")
+        corrected = next(entry for entry in history if entry.event_id == original.superseded_by)
+        assert corrected.physical_event_count == 10
+
+
+def test_duplicate_requires_review_checkbox(tmp_path, monkeypatch):
+    at, db_path = _demo_app(tmp_path, monkeypatch)
+    _show_callable_page(at, "inbox")
+    _button(at, "Import external records").click().run()
+    _import_sample(at)
+    with closing(store.connect(db_path)) as conn:
+        event_id = store.find_external_event(conn, "Demo Range Control (fictional):RANGE-0623-L3")
+    assert event_id is not None
+    at.session_state["review_event_id"] = event_id
+    _show_callable_page(at, "review")
+    _button(at, "Approve").click().run()
+    assert not at.exception
+    assert _button(at, "Approve").proto.disabled
+    next(
+        widget for widget in at.checkbox if widget.label == "This is a separate training event"
+    ).check().run()
+    assert not _button(at, "Approve").proto.disabled
+    _button(at, "Approve").click().run()
+    with closing(store.connect(db_path)) as conn:
+        assert store.get_event(conn, event_id).status is EventStatus.APPROVED

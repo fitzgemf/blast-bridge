@@ -18,7 +18,7 @@ from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
 from blastbridge.product.followup import FollowUpState
-from blastbridge.product.models import CrewPosition
+from blastbridge.product.models import CrewPosition, ExternalRef, TrainingEventDraft
 from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
@@ -593,6 +593,20 @@ input, textarea {background:var(--bb-surface)!important;}
 }
 .st-key-unit-intelligence :is(#unit-activity,#unit-personnel,#unit-documentation) {
   scroll-margin-top:80px;}
+:is(.st-key-resolve-workspace,.st-key-import-workspace) {
+  background:var(--bb-surface); border:1px solid var(--bb-line);
+  border-radius:8px; padding:16px 20px;}
+:is(.st-key-resolve-workspace,.st-key-import-workspace) .bb-history-tiles {
+  display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
+.st-key-import-workspace .bb-history-tile {
+  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:5px; padding:10px;}
+.st-key-import-workspace .bb-history-value {font:600 24px Georgia,serif;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"] {
+  padding:6px 2px; border-top:1px solid var(--bb-line);}
+.st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved);}
+.st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup);}
+.st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent);}
 </style>
 """
 
@@ -773,7 +787,26 @@ def navigation_section(page_key: str) -> str | None:
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
+        "resolve": "inbox",
+        "import": "inbox",
     }.get(page_key)
+
+
+def missing_training_information(draft: TrainingEventDraft) -> tuple[str, ...]:
+    """Give missing count and location fields a consistent record label."""
+    missing = tuple(
+        f"{crew.crew_name} activity count: Unknown"
+        for crew in draft.crews
+        if crew.physical_event_count is None
+    )
+    return (*missing, "Location: Unknown") if draft.location_unit is None else missing
+
+
+def import_reference_text(ref: ExternalRef) -> str:
+    """Display the captured import origin without abbreviating its external identity."""
+    rows = ", ".join(str(row) for row in ref.rows)
+    row_label = "row" if len(ref.rows) == 1 else "rows"
+    return f"{ref.source_system} · {ref.external_record_id} · {ref.file_name} · {row_label} {rows}"
 
 
 def summary_tile_html(label: str, value: str, detail: str) -> str:
