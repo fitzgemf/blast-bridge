@@ -1564,8 +1564,9 @@ def navigation(pages: dict, current_page: str, pending_count: int, analysis_date
                 if key == "inbox" and pending_count > 0:
                     # The count sits beside the label; the link text stays "Review".
                     st.markdown(
-                        f'<span class="bb-nav-count" title="{escape(review_badge(pending_count))}'
-                        f' awaiting approval">{pending_count}</span>',
+                        f'<span class="bb-nav-count" title="{pending_count} training '
+                        f'{"draft" if pending_count == 1 else "drafts"} awaiting approval">'
+                        f"{pending_count}</span>",
                         unsafe_allow_html=True,
                     )
         with st.container(key="app-disclosure", width="content"):

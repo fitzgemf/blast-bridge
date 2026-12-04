@@ -3754,7 +3754,7 @@ def unit_metrics(overview: UnitOverview) -> None:
         "all": "View personnel",
         "activity": "View activity",
         "priority": "Show personnel",
-        "unknown_activity_count": "Review records",
+        "unknown_activity_count": "Show records",
         "pending_drafts": "Show findings",
     }
     with st.container(key="unit-metrics", horizontal=True):
