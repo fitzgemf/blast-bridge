@@ -15,7 +15,12 @@ from blastbridge.product.occupational_history import (
     filter_history,
     trailing_period,
 )
-from blastbridge.product.report_pdf import render_history_pdf
+from blastbridge.product.report_pdf import (
+    _TABLE_LABELS,
+    _TABLE_WIDTHS,
+    _wrap,
+    render_history_pdf,
+)
 from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE
 
 _REPLACEMENT_NOTE = (
@@ -97,3 +102,11 @@ def test_pdf_paginates_and_numbers_all_pages(history: OccupationalHistory) -> No
     assert pages > 1
     assert footers == [(str(i).encode(), str(pages).encode()) for i in range(1, pages + 1)]
     assert pdf.count(b"/Type /Page ") == pages
+
+
+def test_history_table_keeps_crew_names_and_values_whole():
+    assert sum(_TABLE_WIDTHS) == 528
+    widths = dict(zip(_TABLE_LABELS, _TABLE_WIDTHS, strict=True))
+    assert _wrap("Launcher 3", widths["Crew"] - 5, 8) == ["Launcher 3"]
+    assert _wrap("M142 HIMARS", widths["Weapon"] - 5, 8) == ["M142 HIMARS"]
+    assert _wrap("Unknown", widths["Count"] - 5, 8) == ["Unknown"]
