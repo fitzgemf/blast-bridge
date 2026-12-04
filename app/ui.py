@@ -692,7 +692,9 @@ input, textarea {background:var(--bb-surface)!important;}
 [data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style:only-child) {
   display:none!important;}
 .block-container, [data-testid="stMainBlockContainer"] {padding-top:0!important;}
-[data-testid="stButton"] button p, [data-testid="stPopover"] button p,
+/* Single-line action labels only; list rows and calendar days keep their line breaks. */
+:is(.st-key-symptom-log, .st-key-log-action, .st-key-page-actions, .st-key-section-actions,
+  .st-key-resolve-create) button p,
 [data-testid="stDownloadButton"] button p {white-space:nowrap;}
 .st-key-page-header {padding:16px 0 12px;}
 .st-key-page-header [data-testid="stVerticalBlock"] {gap:2px;}
@@ -762,7 +764,6 @@ input, textarea {background:var(--bb-surface)!important;}
 .bb-change-table td {border-bottom:1px solid var(--bb-line); padding:7px 8px;}
 .st-key-surface-person-insights [class*="st-key-attention-band-"] {padding:8px 12px!important;}
 .st-key-surface-person-insights [class*="st-key-attention-band-"] p {margin:0; font-size:14px;}
-[class*="st-key-listrow-"] button p {white-space:normal!important;}
 .st-key-resolve-workspace, .st-key-import-workspace {
   border:0!important; background:transparent!important; padding:0!important;
   box-shadow:none!important;}
