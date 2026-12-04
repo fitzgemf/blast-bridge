@@ -105,7 +105,8 @@ def test_unknown_filter_recomputes_summary_and_coverage(conn: Connection) -> Non
     assert len(history.records) > len(filtered.records) > 0
     assert all(record.physical_event_count is None for record in filtered.records)
     assert filtered.summary.approved_events == filtered.summary.unknown_count_records
-    assert filtered.summary.known_count_records == filtered.summary.known_launches_total == 0
+    assert filtered.summary.known_count_records == 0
+    assert filtered.summary.known_launches_total is None
     assert sum(month.records for month in filtered.months) == len(filtered.records)
     assert filtered.summary.last_record_date == filtered.records[-1].event_date
     assert json.loads(history_json(filtered))["filters"] == {"activity_count": "unknown"}
@@ -119,10 +120,24 @@ def test_filter_combines_weapon_role_and_source(conn: Connection) -> None:
     filters = HistoryFilters(
         weapon_system_id="m270-mlrs",
         participation_role=ParticipationRole.SECTION_CHIEF,
-        intake_source=IntakeSource.MANUAL,
+        record_source="manual",
         activity_count="known",
     )
     filtered = filter_history(history, filters)
     assert tuple(record.event_id for record in filtered.records) == ("EVT-DEMO-04",)
     assert filtered.summary.weapon_systems == {"M270 MLRS": 1}
     assert filtered.summary.known_launches_total == 2
+    assert json.loads(history_json(filtered))["filters"]["weapon_name"] == "M270 MLRS"
+
+
+def test_imported_records_share_the_summary_and_filter_key(conn: Connection) -> None:
+    draft = dict(DEMO_EVENTS)["EVT-DEMO-04"].model_copy(update={"event_date": date(2026, 7, 29)})
+    event_id = store.save_draft(conn, draft, intake_source=IntakeSource.IMPORT)
+    assert store.approve_event(conn, event_id, 1)
+    end = date(2026, 10, 20)
+    period = trailing_period(end, 12)
+    history = build_person_history(conn, "FIC-009", period=period, generated_on=end)
+    filtered = filter_history(history, HistoryFilters(record_source="imported"))
+    assert filtered.summary.sources == {"imported": 1}
+    assert history.summary.sources["imported"] == 1
+    assert [entry.event_id for entry in filtered.records] == [event_id]

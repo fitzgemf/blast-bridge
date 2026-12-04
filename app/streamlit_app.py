@@ -126,6 +126,7 @@ from blastbridge.product.occupational_history import (
     build_person_history,
     filter_history,
     history_json,
+    record_source_label,
     trailing_period,
 )
 from blastbridge.product.patterns import (
@@ -3833,7 +3834,7 @@ def occupational_filter_controls(
         for field in ("weapon", "role", "count", "source")
     )
     roles = sorted({record.participation_role for record in history.records})
-    sources = sorted({record.intake_source for record in history.records})
+    sources = sorted({record.record_source for record in history.records})
     with st.container(key="occupational-filters", horizontal=True, wrap=True):
         weapon = st.selectbox(
             "Weapon system",
@@ -3856,15 +3857,19 @@ def occupational_filter_controls(
         source = st.selectbox(
             "Record source",
             (None, *sources),
-            format_func=lambda value: label(value) if value else "All",
+            format_func=lambda value: record_source_label(value) if value else "All",
             key=keys[3],
         )
     selected = HistoryFilters(
-        weapon_system_id=weapon, participation_role=role, activity_count=count, intake_source=source
+        weapon_system_id=weapon,
+        weapon_name=weapon_names.get(weapon) if weapon is not None else None,
+        participation_role=role,
+        activity_count=count,
+        record_source=source,
     )
     view = filter_history(history, selected)
     if selected.active:
-        filters = " · ".join(selected.labels(weapon_names))
+        filters = " · ".join(selected.labels())
         with st.container(key="occupational-filter-banner", horizontal=True, border=True):
             ui.compact_line(
                 f"Filtered view: {len(view.records)} of {len(history.records)} records · {filters}"

@@ -1,18 +1,52 @@
 """Deterministic comparisons of recorded training events; proposals remain session-only."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from enum import StrEnum
 from itertools import combinations
 from typing import Any, Literal
 
-from .models import EventStatus, TrainingEvent, TrainingEventDraft
+from blastbridge.models.enums import EventType
+from blastbridge.models.training_tempo import TrainingContext
+
+from .models import CrewPosition, EventStatus, TrainingEvent, TrainingEventDraft
 
 type ComparisonState = Literal["AGREES", "CONFLICTS", "COMPLEMENTARY", "UNKNOWN", "UNSUPPORTED"]
 type ResolutionState = Literal["AGREED", "COMPLEMENTARY", "UNKNOWN", "UNRESOLVED", "HUMAN_RESOLVED"]
 type ChangeKind = Literal[
     "UNKNOWN_TO_DOCUMENTED", "STILL_UNKNOWN", "UNCHANGED", "CHANGED_BY_HUMAN_CHOICE", "ADDED"
 ]
+
+
+def human_label(value: StrEnum) -> str:
+    if value is TrainingContext.CTC_LARGE_SCALE_EXERCISE:
+        return "CTC / large-scale exercise"
+    if value is TrainingContext.QUALIFICATION:
+        return "Qualification"
+    return value.value.replace("_", " ").capitalize()
+
+
+def evidence_display(field: str, value: object, weapon_names: Mapping[str, str]) -> str:
+    """Render the captured value consistently in comparisons and documentation exports."""
+    if value is None:
+        return "Unknown"
+    if value is True:
+        return "Activity recorded"
+    if field == "weapon_system_id":
+        return weapon_names.get(str(value), "Weapon not resolved")
+    try:
+        if field == "event_type":
+            return human_label(EventType(str(value)))
+        if field == "training_context":
+            return human_label(TrainingContext(str(value)))
+        if field.startswith("member:") and isinstance(value, (tuple, list)) and len(value) == 2:
+            return f"{value[0]} · {CrewPosition(value[1]).label}"
+    except ValueError:
+        return "Needs review"
+    if isinstance(value, date):
+        return value.strftime("%d %b %Y")
+    return str(value)
 
 
 @dataclass(frozen=True)

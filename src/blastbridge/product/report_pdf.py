@@ -225,8 +225,7 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
 
     span = _span(summary.all_recorded_first_date, summary.all_recorded_last_date)
     if h.filters is not None and h.filters.active:
-        weapon_names = {record.weapon_system_id: record.weapon_name for record in h.records}
-        layout.paragraph(f"Filters: {' · '.join(h.filters.labels(weapon_names))}")
+        layout.paragraph(f"Filters: {' · '.join(h.filters.labels())}")
         layout.paragraph(f"Matching approved records in period: {span}", bold=True)
     else:
         layout.paragraph(f"All approved records through {period.end}: {span}", bold=True)
@@ -242,7 +241,10 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
         f"Activity-count records: {summary.known_count_records} Known · "
         f"{summary.unknown_count_records} Unknown"
     )
-    layout.paragraph(f"Known launches: {summary.known_launches_total} (excludes Unknown)")
+    if summary.known_launches_total is None:
+        layout.paragraph("Known launches: Not available")
+    else:
+        layout.paragraph(f"Known launches: {summary.known_launches_total} (excludes Unknown)")
     layout.paragraph(f"Sources: {_counts(summary.sources)}")
 
     layout.heading("MONTHLY COVERAGE", space_after=36)
@@ -293,14 +295,6 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
     return _write_pdf(layout.pages, person.person_id)
 
 
-def _field_value(value: object) -> str:
-    if value is None:
-        return "Unknown"
-    if isinstance(value, tuple):
-        return " / ".join(str(part) for part in value)
-    return str(value)
-
-
 def render_unit_report_pdf(report: UnitDocumentationReport) -> bytes:
     """Render the same documentation report used by the unit JSON export."""
     layout = _Layout()
@@ -317,7 +311,6 @@ def render_unit_report_pdf(report: UnitDocumentationReport) -> bytes:
         ("Personnel in scope", metrics.personnel),
         ("Approved events", metrics.approved_events),
         ("Distinct event days", metrics.distinct_event_days),
-        ("Occupational review priority (pattern only)", metrics.elevated_pattern),
         ("Insufficient history", metrics.insufficient_history),
         ("Records with Unknown counts", metrics.unknown_count_records),
         ("Currently pending drafts (any date)", metrics.pending_drafts),
@@ -373,9 +366,7 @@ def render_unit_report_pdf(report: UnitDocumentationReport) -> bytes:
                 f"{ref.source_system} · {ref.external_record_id} · {ref.file_name} · rows {rows}"
             )
         for change in correction.changes:
-            layout.paragraph(
-                f"{change.label}: {_field_value(change.before)} to {_field_value(change.after)}"
-            )
+            layout.paragraph(f"{change.label}: {change.before_text} to {change.after_text}")
 
     layout.heading("PERSONNEL DOCUMENTATION", space_after=50)
     layout.table_widths = (128, 64, 58, 65, 65, 54, 94)
@@ -393,7 +384,7 @@ def render_unit_report_pdf(report: UnitDocumentationReport) -> bytes:
         layout.table_row(
             (
                 f"{person.name} {person.person_id}",
-                person.section,
+                person.section.removesuffix(" Section"),
                 person.role,
                 f"{person.approved_events} / {person.distinct_event_days}",
                 person.last_record_date.isoformat() if person.last_record_date else "No record",

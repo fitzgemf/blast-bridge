@@ -4,7 +4,7 @@ import json
 import sqlite3
 from calendar import monthrange
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from datetime import date
 from typing import Final, Literal
 
@@ -93,6 +93,19 @@ class HistoryRecord(HistoryEntry):
     count_known: bool
     provenance: str
     evidence_refs: tuple[str, ...]
+    amends: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def record_source(self) -> str:
+        if self.amends:
+            return "correction"
+        if self.intake_source is IntakeSource.IMPORT:
+            return "imported"
+        return self.intake_source.value
+
+
+def record_source_label(source: str) -> str:
+    return source.replace("_", " ").capitalize()
 
 
 class HistorySummary(ProductModel):
@@ -106,7 +119,7 @@ class HistorySummary(ProductModel):
     roles: dict[str, int]
     known_count_records: int
     unknown_count_records: int
-    known_launches_total: int
+    known_launches_total: int | None
     sources: dict[str, int]
 
 
@@ -124,9 +137,10 @@ class MissingItem(ProductModel):
 
 class HistoryFilters(ProductModel):
     weapon_system_id: str | None = None
+    weapon_name: str | None = None
     participation_role: ParticipationRole | None = None
     activity_count: Literal["known", "unknown"] | None = None
-    intake_source: IntakeSource | None = None
+    record_source: str | None = None
 
     @property
     def active(self) -> bool:
@@ -135,25 +149,22 @@ class HistoryFilters(ProductModel):
                 self.weapon_system_id,
                 self.participation_role,
                 self.activity_count,
-                self.intake_source,
+                self.record_source,
             )
         )
 
-    def labels(self, weapon_names: Mapping[str, str]) -> tuple[str, ...]:
+    def labels(self) -> tuple[str, ...]:
         """Describe the selected filters without depending on matching records."""
         labels = []
         if self.weapon_system_id is not None:
-            labels.append(
-                f"Weapon system: {weapon_names.get(self.weapon_system_id, self.weapon_system_id)}"
-            )
+            labels.append(f"Weapon system: {self.weapon_name or self.weapon_system_id}")
         if self.participation_role is not None:
             role = self.participation_role.value.replace("_", " ").capitalize()
             labels.append(f"Participation role: {role}")
         if self.activity_count is not None:
             labels.append(f"Activity count: {self.activity_count.capitalize()}")
-        if self.intake_source is not None:
-            source = self.intake_source.value.replace("_", " ").capitalize()
-            labels.append(f"Record source: {source}")
+        if self.record_source is not None:
+            labels.append(f"Record source: {record_source_label(self.record_source)}")
         return tuple(labels)
 
 
@@ -181,6 +192,7 @@ def _participation_record(conn: sqlite3.Connection, entry: HistoryEntry) -> Hist
         count_known=entry.physical_event_count is not None,
         provenance=provenance_text(entry.intake_source, EventStatus.APPROVED),
         evidence_refs=(entry.event_id, *(event.reconstructed_from or ())),
+        amends=event.amends,
     )
 
 
@@ -210,7 +222,11 @@ def _excluded_ids(conn: sqlite3.Connection, person_id: str, status: EventStatus)
 
 
 def _summarize(
-    records: tuple[HistoryRecord, ...], first_recorded: date | None, last_recorded: date | None
+    records: tuple[HistoryRecord, ...],
+    first_recorded: date | None,
+    last_recorded: date | None,
+    *,
+    filtered: bool = False,
 ) -> HistorySummary:
     known_counts = [
         record.physical_event_count for record in records if record.physical_event_count is not None
@@ -229,8 +245,8 @@ def _summarize(
         roles=dict(sorted(roles.items())),
         known_count_records=len(known_counts),
         unknown_count_records=len(records) - len(known_counts),
-        known_launches_total=sum(known_counts),
-        sources=dict(sorted(Counter(record.intake_source.value for record in records).items())),
+        known_launches_total=sum(known_counts) if known_counts or not filtered else None,
+        sources=dict(sorted(Counter(record.record_source for record in records).items())),
     )
 
 
@@ -331,6 +347,9 @@ def filter_history(history: OccupationalHistory, filters: HistoryFilters) -> Occ
     """Apply filters to recorded participation and recompute the matching coverage."""
     if not filters.active:
         return history
+    if filters.weapon_system_id is not None and filters.weapon_name is None:
+        names = {record.weapon_system_id: record.weapon_name for record in history.records}
+        filters = filters.model_copy(update={"weapon_name": names.get(filters.weapon_system_id)})
     records = tuple(
         record
         for record in history.records
@@ -343,12 +362,13 @@ def filter_history(history: OccupationalHistory, filters: HistoryFilters) -> Occ
             filters.activity_count is None
             or record.count_known == (filters.activity_count == "known")
         )
-        and (filters.intake_source is None or record.intake_source == filters.intake_source)
+        and (filters.record_source is None or record.record_source == filters.record_source)
     )
     summary = _summarize(
         records,
         records[0].event_date if records else None,
         records[-1].event_date if records else None,
+        filtered=True,
     )
     months = tuple(_month_coverage(window, records) for window in month_windows(history.period))
     pending = tuple(item for item in history.missing_information if item.code == "pending_drafts")

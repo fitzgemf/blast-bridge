@@ -8,10 +8,10 @@ from typing import Final, Literal
 from pydantic import ConfigDict, Field
 
 from . import store
-from .evidence import participants
+from .evidence import evidence_display, participants
 from .models import EventStatus, ExternalRef, ProductModel
 from .occupational_history import LIMITATIONS, ReportingPeriod
-from .unit_overview import Finding, MonthActivity, UnitMetrics, UnitOverview
+from .unit_overview import Finding, MonthActivity, UnitOverview
 
 SCHEMA: Final = "blastbridge.unit-documentation-quality"
 SCHEMA_VERSION: Final = "1.0"
@@ -36,11 +36,23 @@ class DocumentationPerson(ProductModel):
     insufficient_history: bool
 
 
+class DocumentationMetrics(ProductModel):
+    personnel: int
+    approved_events: int
+    distinct_event_days: int
+    insufficient_history: int
+    unknown_count_records: int
+    pending_drafts: int
+    possible_shared_events: int
+
+
 class DocumentationChange(ProductModel):
     field: str
     label: str
     before: object
     after: object
+    before_text: str
+    after_text: str
 
 
 class DocumentationCorrection(ProductModel):
@@ -61,7 +73,7 @@ class UnitDocumentationReport(ProductModel):
     period: ReportingPeriod
     analysis_date: date
     generated_on: date
-    metrics: UnitMetrics
+    metrics: DocumentationMetrics
     activity: tuple[MonthActivity, ...]
     findings: tuple[Finding, ...]
     personnel: tuple[DocumentationPerson, ...]
@@ -73,7 +85,11 @@ def _corrections(
     conn: sqlite3.Connection, period: ReportingPeriod, scope: set[str]
 ) -> tuple[DocumentationCorrection, ...]:
     corrections = []
-    for event in store.list_events(conn, EventStatus.APPROVED, limit=-1):
+    versions = [
+        *store.list_events(conn, EventStatus.APPROVED, limit=-1),
+        *store.list_events(conn, EventStatus.SUPERSEDED, limit=-1),
+    ]
+    for event in versions:
         if (
             event.amends is None
             or not period.start <= event.draft.event_date <= period.end
@@ -85,24 +101,29 @@ def _corrections(
         )
         history = store.record_history(conn, event.event_id)
         chain = {entry.event_id: entry for entry in history.entries}
-        corrections.append(
-            DocumentationCorrection(
-                correction_id=event.event_id,
-                original_id=event.amends,
-                supplement_id=supplement_id,
-                external_ref=chain[supplement_id].external_ref,
-                changes=tuple(
-                    DocumentationChange(
-                        field=change.field,
-                        label=change.label,
-                        before=change.before,
-                        after=change.after,
-                    )
-                    for change in chain[event.event_id].changes
-                ),
-            )
+        weapon_names = {event.draft.weapon_system_id: event.draft.weapon_name}
+        index = next(
+            i for i, entry in enumerate(history.entries) if entry.event_id == event.event_id
         )
-    return tuple(sorted(corrections, key=lambda correction: correction.correction_id))
+        correction = DocumentationCorrection(
+            correction_id=event.event_id,
+            original_id=event.amends,
+            supplement_id=supplement_id,
+            external_ref=chain[supplement_id].external_ref,
+            changes=tuple(
+                DocumentationChange(
+                    field=change.field,
+                    label=change.label,
+                    before=change.before,
+                    after=change.after,
+                    before_text=evidence_display(change.field, change.before, weapon_names),
+                    after_text=evidence_display(change.field, change.after, weapon_names),
+                )
+                for change in chain[event.event_id].changes
+            ),
+        )
+        corrections.append((history.entries[0].event_id, index, correction))
+    return tuple(item[2] for item in sorted(corrections, key=lambda item: (item[0], item[1])))
 
 
 def build_unit_report(
@@ -128,7 +149,9 @@ def build_unit_report(
         period=period,
         analysis_date=period.end,
         generated_on=generated_on,
-        metrics=overview.metrics,
+        metrics=DocumentationMetrics.model_validate(
+            overview.metrics.model_dump(exclude={"elevated_pattern"})
+        ),
         activity=overview.activity,
         findings=overview.findings,
         personnel=tuple(

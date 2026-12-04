@@ -28,6 +28,7 @@ def test_filtered_pdf_states_the_active_filters(history: OccupationalHistory) ->
     pdf = render_history_pdf(filtered)
     assert b"Filters: Activity count: Unknown" in pdf
     assert b"Matching approved records in period" in pdf
+    assert b"Known launches: Not available" in pdf
 
 
 @pytest.fixture

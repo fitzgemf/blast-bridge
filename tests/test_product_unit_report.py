@@ -7,9 +7,14 @@ from datetime import date
 import pytest
 
 from blastbridge.product import store
-from blastbridge.product.evidence import prepare_correction, to_draft
+from blastbridge.product.evidence import prepare_correction, resolve, to_draft
 from blastbridge.product.models import ExternalRef, IntakeSource
-from blastbridge.product.occupational_history import trailing_period
+from blastbridge.product.occupational_history import (
+    HistoryFilters,
+    build_person_history,
+    filter_history,
+    trailing_period,
+)
 from blastbridge.product.report_pdf import render_unit_report_pdf
 from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE, DEMO_SOURCE_DRAFTS
 from blastbridge.product.unit_overview import build_unit_overview
@@ -33,7 +38,7 @@ def conn(tmp_path):
 def test_report_matches_overview_and_excludes_personnel_assessment_fields(conn):
     overview = build_unit_overview(conn, period=PERIOD, assessments={}, section="3rd Section")
     report = build_unit_report(overview, conn=conn, generated_on=GENERATED)
-    assert report.metrics == overview.metrics
+    assert report.metrics.model_dump() == overview.metrics.model_dump(exclude={"elevated_pattern"})
     assert report.findings == overview.findings
     assert report.activity == overview.activity
     assert report.period == PERIOD and report.analysis_date == END
@@ -43,6 +48,7 @@ def test_report_matches_overview_and_excludes_personnel_assessment_fields(conn):
     decoded = json.loads(data)
     assert decoded["schema"] == "blastbridge.unit-documentation-quality"
     assert decoded["schema_version"] == "1.0"
+    assert "elevated_pattern" not in decoded["metrics"]
     assert data == unit_report_json(build_unit_report(overview, conn=conn, generated_on=GENERATED))
     for row in decoded["personnel"]:
         assert row["insufficient_history"] is True
@@ -82,6 +88,36 @@ def test_report_includes_approved_corrections_in_scope(conn):
     assert [(item.field, item.before, item.after) for item in correction.changes] == [
         ("count:Launcher 3", None, 10)
     ]
+    first_change = json.loads(unit_report_json(report))["corrections"][0]["changes"][0]
+    assert (first_change["before_text"], first_change["after_text"]) == ("Unknown", "10")
+    assert b"Launcher 3 activity count: Unknown to 10" in render_unit_report_pdf(report)
+
+    second_crew = crew.model_copy(update={"physical_event_count": 11})
+    evidence = supplement.model_copy(update={"crews": (second_crew,)})
+    second_supplement = store.save_draft(conn, evidence)
+    proposal = prepare_correction(
+        store.get_event(conn, event_id), store.get_event(conn, second_supplement)
+    )
+    revised = to_draft(resolve(proposal, "count:Launcher 3", second_supplement))
+    second = store.save_correction_draft(
+        conn,
+        original_id=event_id,
+        supplement_id=second_supplement,
+        supplement_revision=1,
+        draft=revised,
+    )
+    assert store.approve_event(conn, second, 1)
+    overview = build_unit_overview(conn, period=PERIOD, assessments={}, section="3rd Section")
+    report = build_unit_report(overview, conn=conn, generated_on=GENERATED)
+    assert [(item.correction_id, item.original_id) for item in report.corrections] == [
+        (event_id, original.event_id),
+        (second, event_id),
+    ]
+    history = build_person_history(conn, "FIC-010", period=PERIOD, generated_on=GENERATED)
+    filtered = filter_history(history, HistoryFilters(record_source="correction"))
+    assert history.summary.sources["correction"] == 1
+    assert filtered.summary.sources == {"correction": 1}
+    assert [entry.event_id for entry in filtered.records] == [second]
 
 
 def test_unit_pdf_paginates_and_is_deterministic(conn):

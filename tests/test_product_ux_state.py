@@ -85,6 +85,10 @@ def test_record_missing_information_and_import_provenance(ui):
     assert ui.training_provenance(correction, supplement) == (
         "Correction — human approved · from EVT-ORIGINAL + Range Control R-17"
     )
+    retired = correction.model_copy(
+        update={"status": EventStatus.SUPERSEDED, "superseded_by": "EVT-LATEST"}
+    )
+    assert ui.training_provenance(retired, supplement).endswith(" · superseded by EVT-LATEST")
 
 
 def test_review_display_labels_and_offending_import_value(ui):

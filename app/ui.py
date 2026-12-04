@@ -6,31 +6,33 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from enum import StrEnum
 from html import escape
 from io import StringIO
 from zlib import crc32
 
 import streamlit as st
 
-from blastbridge.models.enums import EventType
-from blastbridge.models.training_tempo import TrainingContext
 from blastbridge.product.agent import IntakeResult, ProviderError
 from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
+from blastbridge.product.evidence import evidence_display as evidence_display
+from blastbridge.product.evidence import human_label as human_label
 from blastbridge.product.external_import import HEADER, ImportFinding
 from blastbridge.product.followup import FollowUpState
 from blastbridge.product.models import (
-    CrewPosition,
     EventStatus,
     ExternalRef,
     TrainingEvent,
     TrainingEventDraft,
     provenance_text,
 )
-from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
+from blastbridge.product.occupational_history import (
+    HistorySummary,
+    MonthCoverage,
+    record_source_label,
+)
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
 from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
@@ -719,35 +721,6 @@ def image_with_demo_fallback(
     return (replay(), True) if result.provider_error else (result, False)
 
 
-def human_label(value: StrEnum) -> str:
-    if value is TrainingContext.CTC_LARGE_SCALE_EXERCISE:
-        return "CTC / large-scale exercise"
-    if value is TrainingContext.QUALIFICATION:
-        return "Qualification"
-    return value.value.replace("_", " ").capitalize()
-
-
-def evidence_display(field: str, value: object, weapon_names: Mapping[str, str]) -> str:
-    if value is None:
-        return "Unknown"
-    if value is True:
-        return "Activity recorded"
-    if field == "weapon_system_id":
-        return weapon_names.get(str(value), "Weapon not resolved")
-    try:
-        if field == "event_type":
-            return human_label(EventType(str(value)))
-        if field == "training_context":
-            return human_label(TrainingContext(str(value)))
-        if field.startswith("member:") and isinstance(value, (tuple, list)) and len(value) == 2:
-            return f"{value[0]} · {CrewPosition(value[1]).label}"
-    except ValueError:
-        return "Needs review"
-    if isinstance(value, date):
-        return value.strftime("%d %b %Y")
-    return str(value)
-
-
 def signal_display(signal: Signal, names: Mapping[str, str]) -> str:
     if signal.name == "participant_overlap":
         return "Shared participants: " + ", ".join(
@@ -840,7 +813,10 @@ def training_provenance(event: TrainingEvent, supplement: TrainingEvent | None =
         if supplement is not None and supplement.external_ref is not None:
             ref = supplement.external_ref
             source = f"{ref.source_system} {ref.external_record_id}"
-        return f"Correction — human approved · from {event.amends} + {source}"
+        text = f"Correction — human approved · from {event.amends} + {source}"
+        if event.status is EventStatus.SUPERSEDED and event.superseded_by:
+            text += f" · superseded by {event.superseded_by}"
+        return text
     if event.status is EventStatus.APPROVED and event.external_ref is not None:
         ref = event.external_ref
         return (
@@ -914,8 +890,7 @@ def occupational_summary_html(
     span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
     weapons = " · ".join(summary.weapon_systems) or "None recorded"
     sources = " · ".join(
-        f"{source.replace('_', ' ').capitalize()} ({count})"
-        for source, count in summary.sources.items()
+        f"{record_source_label(source)} ({count})" for source, count in summary.sources.items()
     )
     tiles = (
         (
