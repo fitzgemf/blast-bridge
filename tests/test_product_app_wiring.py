@@ -175,6 +175,7 @@ def _import_sample(at):
     preview = " ".join(item.value for item in at.markdown)
     assert 'Ready for review</div><div class="bb-history-value">3' in preview
     assert 'Needs attention</div><div class="bb-history-value">1' in preview
+    assert "participant &quot;Jordan Pyke&quot; — no unique roster match" in preview
     _button(at, "Create 3 review drafts").click().run()
     assert not at.exception
 
@@ -226,6 +227,7 @@ def test_sample_import_and_correction_approval_update_history(tmp_path, monkeypa
     assert not at.exception
     _button(at, "Approve correction").click().run()
     assert not at.exception
+    assert all(button.label != "Resolve with supplemental evidence" for button in at.button)
     with closing(store.connect(db_path)) as conn:
         original = store.get_event(conn, "EVT-DEMO-03")
         assert original.status is EventStatus.SUPERSEDED

@@ -1,11 +1,14 @@
 """Quiet, date-first presentation helpers for the Streamlit application."""
 
+import csv
+import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from html import escape
+from io import StringIO
 from zlib import crc32
 
 import streamlit as st
@@ -17,8 +20,16 @@ from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
+from blastbridge.product.external_import import HEADER, ImportFinding
 from blastbridge.product.followup import FollowUpState
-from blastbridge.product.models import CrewPosition, ExternalRef, TrainingEventDraft
+from blastbridge.product.models import (
+    CrewPosition,
+    EventStatus,
+    ExternalRef,
+    TrainingEvent,
+    TrainingEventDraft,
+    provenance_text,
+)
 from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
@@ -604,9 +615,12 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-import-workspace .bb-history-value {font:600 24px Georgia,serif;}
 .st-key-resolve-comparison [class*="st-key-resolve-field-"] {
   padding:6px 2px; border-top:1px solid var(--bb-line);}
-.st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved);}
-.st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup);}
-.st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent);}
+.st-key-resolve-workspace .bb-pill.evidence-state {
+  border-radius:9px; padding:2px 6px; font-size:11px; line-height:1.3;
+  background:var(--bb-subtle);}
+.st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved); background:#E9F1EC;}
+.st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup); background:#F5EDE1;}
+.st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent); background:#F6E7E7;}
 </style>
 """
 
@@ -702,6 +716,8 @@ def image_with_demo_fallback(
 
 
 def human_label(value: StrEnum) -> str:
+    if value is TrainingContext.CTC_LARGE_SCALE_EXERCISE:
+        return "CTC / large-scale exercise"
     if value is TrainingContext.QUALIFICATION:
         return "Qualification"
     return value.value.replace("_", " ").capitalize()
@@ -807,6 +823,74 @@ def import_reference_text(ref: ExternalRef) -> str:
     rows = ", ".join(str(row) for row in ref.rows)
     row_label = "row" if len(ref.rows) == 1 else "rows"
     return f"{ref.source_system} · {ref.external_record_id} · {ref.file_name} · {row_label} {rows}"
+
+
+def training_provenance(event: TrainingEvent, supplement: TrainingEvent | None = None) -> str:
+    """Display approved provenance using the captured correction or import identifiers."""
+    if event.amends and event.status in (EventStatus.APPROVED, EventStatus.SUPERSEDED):
+        supplement_id = next(
+            (key for key in event.reconstructed_from or () if key != event.amends),
+            "supplement not recorded",
+        )
+        source = supplement_id
+        if supplement is not None and supplement.external_ref is not None:
+            ref = supplement.external_ref
+            source = f"{ref.source_system} {ref.external_record_id}"
+        return f"Correction — human approved · from {event.amends} + {source}"
+    if event.status is EventStatus.APPROVED and event.external_ref is not None:
+        ref = event.external_ref
+        return (
+            f"Organizational record — imported ({ref.source_system} {ref.external_record_id}), "
+            "human approved"
+        )
+    if event.amends and event.status is EventStatus.DRAFT:
+        return f"Correction of {event.amends} · awaiting human approval"
+    return provenance_text(event.intake_source, event.status, event.superseded_by)
+
+
+def captured_timestamp(value: str) -> str:
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if timestamp.tzinfo is None:
+        return timestamp.strftime("%d %b %Y %H:%M")
+    return timestamp.astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
+
+
+def import_row_values(data: bytes) -> dict[int, dict[str, str]]:
+    """Read raw display values for the line numbers reported by import preview."""
+    values: dict[int, dict[str, str]] = {}
+    try:
+        reader = csv.reader(StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+        if tuple(next(reader, ())) != HEADER:
+            return values
+        while True:
+            line = reader.line_num + 1
+            row = next(reader, None)
+            if row is None:
+                break
+            if len(row) == len(HEADER):
+                values[line] = dict(zip(HEADER, (cell.strip() for cell in row), strict=True))
+    except (UnicodeDecodeError, csv.Error):
+        return values
+    return values
+
+
+def import_finding_text(finding: ImportFinding, values: Mapping[int, Mapping[str, str]]) -> str:
+    prefix = f"Row {finding.row} · " if finding.row is not None else ""
+    if finding.row is None or finding.field is None:
+        return prefix + finding.message
+    fields = values.get(finding.row, {})
+    if finding.field not in fields:
+        return prefix + finding.message
+    raw = json.dumps(fields[finding.field], ensure_ascii=False)
+    message = (
+        "no unique roster match"
+        if finding.code in ("unresolved_participant", "ambiguous_participant")
+        else finding.message
+    )
+    return f"{prefix}{finding.field.replace('_', ' ')} {raw} — {message}"
 
 
 def summary_tile_html(label: str, value: str, detail: str) -> str:

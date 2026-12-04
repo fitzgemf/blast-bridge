@@ -7,14 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from blastbridge.models.training_tempo import TrainingContext
 from blastbridge.product import store
 from blastbridge.product.agent import IntakeResult, ProviderError, ScriptedProvider
 from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.evidence import Signal
+from blastbridge.product.external_import import HEADER, ImportFinding
 from blastbridge.product.followup import FollowUpState
 from blastbridge.product.image_intake import load_image_replay
-from blastbridge.product.models import EventStatus, ExternalRef
+from blastbridge.product.models import EventStatus, ExternalRef, IntakeSource, TrainingEvent
 from blastbridge.product.occupational_history import MonthCoverage
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
@@ -61,6 +63,42 @@ def test_record_missing_information_and_import_provenance(ui):
         rows=(2, 3),
     )
     assert ui.import_reference_text(ref) == "Range Control · R-17 · sample.csv · rows 2, 3"
+    supplement = TrainingEvent(
+        event_id="EVT-SUPPLEMENT",
+        status=EventStatus.APPROVED,
+        intake_source=IntakeSource.IMPORT,
+        external_ref=ref,
+        revision=1,
+        draft=draft,
+    )
+    assert ui.training_provenance(supplement) == (
+        "Organizational record — imported (Range Control R-17), human approved"
+    )
+    correction = supplement.model_copy(
+        update={
+            "amends": "EVT-ORIGINAL",
+            "external_ref": None,
+            "reconstructed_from": ("EVT-ORIGINAL", "EVT-SUPPLEMENT"),
+            "intake_source": IntakeSource.MANUAL,
+        }
+    )
+    assert ui.training_provenance(correction, supplement) == (
+        "Correction — human approved · from EVT-ORIGINAL + Range Control R-17"
+    )
+
+
+def test_review_display_labels_and_offending_import_value(ui):
+    assert ui.captured_timestamp("2026-12-04T01:05:00+00:00") == "04 Dec 2026 01:05 UTC"
+    assert ui.human_label(TrainingContext.CTC_LARGE_SCALE_EXERCISE) == "CTC / large-scale exercise"
+    row = [""] * len(HEADER)
+    row[HEADER.index("participant")] = "Jordan Pyke"
+    data = (",".join(HEADER) + "\n" + ",".join(row) + "\n").encode()
+    finding = ImportFinding(
+        code="unresolved_participant", field="participant", row=2, message="Use an exact name."
+    )
+    assert ui.import_finding_text(finding, ui.import_row_values(data)) == (
+        'Row 2 · participant "Jordan Pyke" — no unique roster match'
+    )
 
 
 def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
