@@ -762,6 +762,10 @@ input, textarea {background:var(--bb-surface)!important;}
 .bb-change-table td {border-bottom:1px solid var(--bb-line); padding:7px 8px;}
 .st-key-surface-person-insights [class*="st-key-attention-band-"] {padding:8px 12px!important;}
 .st-key-surface-person-insights [class*="st-key-attention-band-"] p {margin:0; font-size:14px;}
+[class*="st-key-listrow-"] button p {white-space:normal!important;}
+.st-key-resolve-workspace, .st-key-import-workspace {
+  border:0!important; background:transparent!important; padding:0!important;
+  box-shadow:none!important;}
 .bb-doc-legend {font-size:12px; color:var(--bb-muted); margin:4px 0;}
 </style>
 """
@@ -863,17 +867,20 @@ def resolution_progress(
     *,
     gap: bool,
     evidence: bool,
-    proposal_ready: bool,
     in_review: bool,
     approved: bool,
 ) -> tuple[tuple[str, str], ...]:
-    """Step states derived from stored facts only; a later step is never shown done early."""
-    reached = (gap, evidence, proposal_ready, in_review, approved)
+    """Step states derived from stored facts only; a later step is never shown done early.
+
+    The proposal step completes only when a correction draft exists, and human review completes
+    only when that correction is approved.
+    """
+    reached = (gap, evidence, in_review, approved, approved)
+    if approved:
+        return tuple((name, "done") for name in RESOLUTION_STEPS)
     done = 0
     while done < len(reached) and reached[done]:
         done += 1
-    if approved:
-        return tuple((name, "done") for name in RESOLUTION_STEPS)
     return tuple(
         (name, "done" if index < done else "current" if index == done else "todo")
         for index, name in enumerate(RESOLUTION_STEPS)

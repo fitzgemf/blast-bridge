@@ -475,3 +475,23 @@ def test_image_content_error_is_not_replaced_by_replay(ui, monkeypatch):
         failed,
         False,
     )
+
+
+def test_resolution_progress_never_runs_ahead_of_stored_state(ui):
+    states = dict(ui.resolution_progress(gap=True, evidence=True, in_review=False, approved=False))
+    assert states["Supplemental evidence"] == "done"
+    assert states["Proposed correction"] == "current"
+    assert states["Human review"] == states["Approved"] == "todo"
+    states = dict(ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=False))
+    assert states["Proposed correction"] == "done"
+    assert states["Human review"] == "current"
+    assert states["Approved"] == "todo"
+    assert set(
+        dict(
+            ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=True)
+        ).values()
+    ) == {"done"}
+    html = ui.progress_strip_html(
+        ui.resolution_progress(gap=True, evidence=False, in_review=False, approved=False)
+    )
+    assert "Current step" in html and "Not started" in html

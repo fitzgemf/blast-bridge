@@ -18,6 +18,9 @@ _RIGHT = 570
 _BOTTOM = 66
 _TABLE_WIDTHS = (64, 90, 70, 52, 60, 112, 80)
 _TABLE_LABELS = ("Date", "Weapon", "Role", "Crew", "Count", "Provenance", "Evidence refs")
+# Application palette: burgundy accent #663845 and charcoal shell #20252B (DeviceRGB, 0-1).
+_ACCENT = "0.400 0.220 0.271"
+_PAGE_BAND = b"q 0.125 0.145 0.169 rg 0 780 612 12 re f 0.400 0.220 0.271 rg 0 777 612 3 re f Q\n"
 
 
 def _literal(text: bytes) -> bytes:
@@ -103,8 +106,12 @@ class _Layout:
     def heading(self, text: str, *, space_after: int = 18) -> None:
         self.reserve(30 + space_after)
         self.y -= 8
-        self.rule()
+        # Burgundy section rule and heading, matching the application's accent colour.
+        self.add(f"{_ACCENT} RG 1 w {_LEFT} {self.y} m {_RIGHT} {self.y} l S\n".encode("ascii"))
+        self.y -= 8
+        self.add(f"{_ACCENT} rg\n".encode("ascii"))
         self.paragraph(text, size=11, bold=True)
+        self.add(b"0 g\n")
 
     def coverage(self, months: Sequence[MonthCoverage]) -> None:
         for offset in range(0, len(months), 8):
@@ -130,6 +137,9 @@ class _Layout:
         self.y -= 11
 
     def table_header(self) -> None:
+        # Slate-tinted header row.
+        fill = f"q 0.925 0.937 0.945 rg {_LEFT} {self.y - 4} {_RIGHT - _LEFT} 14 re f Q\n"
+        self.add(fill.encode("ascii"))
         self._table_line(self.table_labels, bold=True)
         self.rule()
 
@@ -181,10 +191,16 @@ def _write_pdf(
                 f"/Contents {page_id + 1} 0 R >>"
             ).encode("ascii")
         )
-        footer = f"BlastBridge {title} · {identifier} · Page {index} of {len(pages)}"
+        footer = (
+            f"BlastBridge {title} · Fictional demonstration data · {identifier} · "
+            f"Page {index} of {len(pages)}"
+        )
         footer_rule = b"0.82 G 0.5 w 42 49 m 570 49 l S\n"
         stream = (
-            b"".join(page) + footer_rule + _text(footer.encode("cp1252", "replace"), _LEFT, 34, 9)
+            _PAGE_BAND
+            + b"".join(page)
+            + footer_rule
+            + _text(footer.encode("cp1252", "replace"), _LEFT, 34, 9)
         )
         header = f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
         objects.append(header + stream + b"endstream")

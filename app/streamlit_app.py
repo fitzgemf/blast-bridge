@@ -2403,9 +2403,7 @@ def render_correction_review(event: TrainingEvent) -> None:
         return
     st.markdown(
         ui.progress_strip_html(
-            ui.resolution_progress(
-                gap=True, evidence=True, proposal_ready=True, in_review=True, approved=False
-            )
+            ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=False)
         ),
         unsafe_allow_html=True,
     )
@@ -2512,9 +2510,7 @@ def show_decision(event_id: str) -> None:
         if event.amends:
             st.markdown(
                 ui.progress_strip_html(
-                    ui.resolution_progress(
-                        gap=True, evidence=True, proposal_ready=True, in_review=True, approved=True
-                    )
+                    ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=True)
                 ),
                 unsafe_allow_html=True,
             )
@@ -3235,7 +3231,7 @@ def resolve_record_card(original: TrainingEvent) -> None:
                 ("Activity", label(data.event_type)),
                 ("Training context", label(data.training_context)),
                 ("Location", data.location_unit or "Unknown"),
-                ("Crews", crew_names(original)),
+                ("Participants", crew_names(original)),
             )
         )
         ui.compact_line(record_provenance(original), muted=True)
@@ -3287,7 +3283,6 @@ def resolve_evidence() -> None:
                         ui.resolution_progress(
                             gap=True,
                             evidence=True,
-                            proposal_ready=True,
                             in_review=True,
                             approved=True,
                         )
@@ -3322,7 +3317,6 @@ def resolve_evidence() -> None:
                 ui.resolution_progress(
                     gap=bool(missing or related),
                     evidence=existing is not None or selected in related,
-                    proposal_ready=existing is not None or (view is not None and view[1] is None),
                     in_review=existing is not None,
                     approved=False,
                 )
