@@ -64,7 +64,7 @@ def test_occupational_history_page_is_hidden_and_linked_from_profile() -> None:
     assert "st.switch_page(PAGES['occupational'])" in opener
     history_page = ast.unparse(functions["occupational_history"])
     assert "open_history(person_id)" in history_page
-    assert "st.switch_page(PAGES['unit'])" in history_page
+    assert "'Unit Intelligence', PAGES['unit']" in history_page
     for name in ("unit_person_row", "unit_finding_details"):
         assert "open_occupational_history(row.person_id, origin='unit')" in ast.unparse(
             functions[name]

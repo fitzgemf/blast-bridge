@@ -114,6 +114,7 @@ from blastbridge.product.models import (
     CrewMember,
     CrewPosition,
     EventStatus,
+    HistoryEntry,
     IntakeSource,
     Person,
     TrainingEvent,
@@ -164,6 +165,7 @@ from blastbridge.product.symptoms import (
     FunctionalImpact,
     Persistence,
     Symptom,
+    SymptomReport,
     SymptomReportDraft,
     SymptomSource,
     TemporalRelationship,
@@ -390,12 +392,6 @@ def comparison_number(value: float) -> str:
 def person_text(person_id: str) -> str:
     p = PEOPLE[person_id]
     return f"{p.display_name} “{p.callsign}” · {p.section}"
-
-
-def header(title: str, subtitle: str) -> None:
-    ui.brand(title)
-    st.markdown(f'<div class="bb-sub">{escape(subtitle)}</div>', unsafe_allow_html=True)
-    demo_banner()
 
 
 def demo_banner() -> None:
@@ -1405,20 +1401,52 @@ def ask_workspace(person_id: str | None = None) -> None:
                 st.rerun()
 
 
-def dashboard() -> None:
-    ui.brand()
-    st.markdown(
-        f'<div class="bb-home-date">{ANALYSIS_AS_OF:%A, %B} {ANALYSIS_AS_OF.day}</div>',
-        unsafe_allow_html=True,
+def home_selected_day(
+    selected: date | None, approved: Sequence[TrainingEvent], marks: Mapping[date, DayMarks]
+) -> None:
+    if selected:
+        with st.container(key="selected-day"):
+            with st.container(key="selected-day-heading-org"):
+                heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
+                with heading_column:
+                    ui.section_title(f"{selected:%B} {selected.day}")
+                with log_column:
+                    if can_record_on(selected, date.today()):
+                        with st.container(key="log-action"):
+                            with st.popover("+ Log", type="primary"):
+                                if st.button("Training event · describe with AI"):
+                                    open_form(
+                                        on_date=selected,
+                                        mode="Describe / paste training record",
+                                    )
+                                if st.button("Training event · enter manually"):
+                                    open_form(on_date=selected, mode="Enter manually")
+            with st.container():
+                day_events = [event for event in approved if event.draft.event_date == selected]
+                urgent_day = marks.get(selected, DayMarks()).urgent
+                if not day_events and not urgent_day:
+                    st.caption("No records on this date.")
+                for event in day_events:
+                    d = event.draft
+                    st.write(f"**{d.weapon_name}**")
+                    st.write(label(d.training_context))
+                    st.caption(
+                        f"{len(d.crews)} {'crew' if len(d.crews) == 1 else 'crews'} · "
+                        f"{d.participant_count} personnel"
+                    )
+                    st.caption(short_provenance(event.intake_source, event.status))
+                    if st.button("Open record ›", key=f"day-record-{event.event_id}"):
+                        open_review(event.event_id)
+                    st.divider()
+                if urgent_day:
+                    st.write("An urgent danger sign was recorded on this date")
+                    st.page_link(PAGES["followup"], label="Review urgent guidance")
+
+
+def home_attention(assessments: dict[str, ReadinessAssessment]) -> None:
+    ui.section_title(
+        "Needs attention", action=lambda: st.page_link(PAGES["inbox"], label="Open Review")
     )
-    st.caption("Occupational brain-health readiness")
-    approved = store.list_events(CONN, EventStatus.APPROVED, limit=-1)
-    reports = store.list_symptom_reports(CONN)
-    assessments = all_readiness(ANALYSIS_AS_OF)
-    marks = organization_marks(approved, reports, ANALYSIS_AS_OF)
-    with st.container(key="attention-heading", horizontal=True, vertical_alignment="center"):
-        st.subheader("Needs attention")
-        st.page_link(PAGES["inbox"], label="Open Review")
     priority = priority_people(assessments)
     if not priority:
         st.caption("No personnel currently surfaced from the recorded information.")
@@ -1433,45 +1461,24 @@ def dashboard() -> None:
             avatar=True,
         ):
             open_history(item.person_id)
-    with ui.surface("org"):
-        selected = render_calendar("org", marks, person=False)
-        if selected:
-            with st.container(key="selected-day"):
-                with st.container(key="selected-day-heading-org"):
-                    heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
-                    with heading_column:
-                        st.subheader(f"{selected:%B} {selected.day}")
-                    with log_column:
-                        if can_record_on(selected, date.today()):
-                            with st.container(key="log-action"):
-                                with st.popover("+ Log", type="primary"):
-                                    if st.button("Training event · describe with AI"):
-                                        open_form(
-                                            on_date=selected,
-                                            mode="Describe / paste training record",
-                                        )
-                                    if st.button("Training event · enter manually"):
-                                        open_form(on_date=selected, mode="Enter manually")
-                with st.container():
-                    day_events = [event for event in approved if event.draft.event_date == selected]
-                    urgent_day = marks.get(selected, DayMarks()).urgent
-                    if not day_events and not urgent_day:
-                        st.caption("No records on this date.")
-                    for event in day_events:
-                        d = event.draft
-                        st.write(f"**{d.weapon_name}**")
-                        st.write(label(d.training_context))
-                        st.caption(
-                            f"{len(d.crews)} {'crew' if len(d.crews) == 1 else 'crews'} · "
-                            f"{d.participant_count} personnel"
-                        )
-                        st.caption(short_provenance(event.intake_source, event.status))
-                        if st.button("Open record ›", key=f"day-record-{event.event_id}"):
-                            open_review(event.event_id)
-                        st.divider()
-                    if urgent_day:
-                        st.write("An urgent danger sign was recorded on this date")
-                        st.page_link(PAGES["followup"], label="Review urgent guidance")
+
+
+def dashboard() -> None:
+    ui.page_layout("wide")
+    ui.page_header("Home", f"{ANALYSIS_AS_OF:%d %b %Y} · Occupational brain-health readiness")
+    approved = store.list_events(CONN, EventStatus.APPROVED, limit=-1)
+    reports = store.list_symptom_reports(CONN)
+    assessments = all_readiness(ANALYSIS_AS_OF)
+    marks = organization_marks(approved, reports, ANALYSIS_AS_OF)
+    with ui.layout_columns("home", (0.62, 0.38)) as (calendar, context):
+        with calendar, ui.surface("org"):
+            ui.section_title("Training calendar")
+            selected = render_calendar("org", marks, person=False)
+        with context:
+            with ui.surface("org-day"):
+                home_selected_day(selected, approved, marks)
+            with ui.surface("attention"):
+                home_attention(assessments)
 
     ask_workspace()
     ui.demo_details(DEMO_ARRANGEMENT_NOTE)
@@ -1944,6 +1951,7 @@ def render_intake_proposal(
 
 
 def new_event() -> None:
+    ui.page_layout("focused")
     init = st.session_state.pop("form_init", None)
     if init is None:
         st.session_state.pop("ai_pending", None)
@@ -1959,7 +1967,8 @@ def new_event() -> None:
         st.session_state[key] = value
     editing = st.session_state.get("editing_event_id")
 
-    header("Log training event", "Record what the crew physically did.")
+    ui.page_header("Log training event", "Record what the crew physically did.")
+    demo_banner()
     if st.session_state.get("manual_supplement_for"):
         if ui.action("← Resolve supplemental evidence", "manual-supplement-back"):
             st.session_state.pop("manual_supplement_for", None)
@@ -2442,7 +2451,13 @@ def show_decision(event_id: str) -> None:
 
 
 def review() -> None:
-    header("Training record", "Nothing enters personnel history until you approve it.")
+    ui.page_layout("wide" if st.session_state.get("last_decided") else "focused")
+    ui.page_header(
+        "Training record",
+        "Nothing enters personnel history until you approve it.",
+        breadcrumb=(("Review", PAGES["inbox"]), ("Training record", None)),
+    )
+    demo_banner()
     notice = st.session_state.pop("review_notice", None)
     if notice:
         st.warning(ui.markdown_text(ui.one_line(notice)))
@@ -2850,8 +2865,9 @@ def guidance_resources() -> None:
 
 
 def followup() -> None:
-    header("Follow-up", "Confirmed symptom reports.")
-    st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
+    ui.page_layout("focused")
+    ui.page_header("Follow-up", f"Confirmed symptom reports · {ANALYSIS_AS_OF:%d %b %Y}")
+    demo_banner()
     followup_list("followup")
     with st.expander("Official resources"):
         guidance_resources()
@@ -3061,21 +3077,27 @@ def render_correction_comparison(
 
 
 def resolve_evidence() -> None:
+    ui.page_layout("wide")
     state = st.session_state
+    original_id = state.get("resolve_original_id")
+    back = {
+        "unit": "Unit Intelligence",
+        "person": "Person",
+        "record": "Training record",
+    }.get(state.get("resolve_origin"), "Review")
+    ui.page_header(
+        "Resolve with supplemental evidence",
+        breadcrumb=(
+            ((f"← {back}", lambda: go_back_from_resolution(original_id)), ("Resolve", None))
+            if original_id
+            else (("Review", PAGES["inbox"]),)
+        ),
+    )
     with st.container(key="resolve-workspace"):
-        ui.brand("Resolve with supplemental evidence")
-        original_id = state.get("resolve_original_id")
         if not original_id:
             st.caption("Open an approved training record to begin.")
             st.page_link(PAGES["inbox"], label="Back to Review")
             return
-        back = {
-            "unit": "Unit Intelligence",
-            "person": "Person",
-            "record": "Training record",
-        }.get(state.get("resolve_origin"), "Review")
-        if ui.action(f"← {back}", "resolve-back"):
-            go_back_from_resolution(original_id)
         try:
             original = store.get_event(CONN, original_id)
         except store.StoreError as exc:
@@ -3211,13 +3233,16 @@ def render_import_results(
 
 
 def import_external_records() -> None:
+    ui.page_layout("wide")
     state = st.session_state
+    from_resolution = state.get("import_from_resolution", False)
+    back = "Resolve supplemental evidence" if from_resolution else "Review"
+    target = PAGES["resolve" if from_resolution else "inbox"]
+    ui.page_header(
+        "Import external records",
+        breadcrumb=((f"← {back}", lambda: st.switch_page(target)), ("Import", None)),
+    )
     with st.container(key="import-workspace"):
-        ui.brand("Import external records")
-        from_resolution = state.get("import_from_resolution", False)
-        back = "Resolve supplemental evidence" if from_resolution else "Review"
-        if ui.action(f"← {back}", "external-import-back"):
-            st.switch_page(PAGES["resolve" if from_resolution else "inbox"])
         st.file_uploader(
             "Training records CSV",
             type=("csv",),
@@ -3288,10 +3313,13 @@ def import_external_records() -> None:
 
 
 def inbox() -> None:
-    ui.brand("Review")
-    st.caption("Saved items awaiting a decision")
-    if st.button("Import external records", type="primary"):
-        open_import()
+    ui.page_layout("wide")
+
+    def review_actions() -> None:
+        if st.button("Import external records", type="primary"):
+            open_import()
+
+    ui.page_header("Review", "Saved items awaiting a decision", actions=review_actions)
     training, guidance = st.tabs(["Training drafts", "Follow-up"])
     with training:
         drafts = store.list_events(CONN, EventStatus.DRAFT, limit=-1)
@@ -3361,7 +3389,7 @@ def unit_metrics(overview: UnitOverview) -> None:
 
 
 def unit_activity(activity: Sequence[MonthActivity]) -> None:
-    st.markdown('<h3 id="unit-activity">Recorded training activity</h3>', unsafe_allow_html=True)
+    ui.section_title("Recorded training activity", anchor="unit-activity")
     values = [
         {
             "month": month.label,
@@ -3419,7 +3447,7 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
     ).encode(y=alt.YDatum(0))
     chart = (
         (bars + marker + empty_label)
-        .properties(height=240, background="#FFFFFF")
+        .properties(height=260, background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(labelColor="#66707A", gridColor="#ECEFF1", domainColor="#D9DEE2")
     )
@@ -3535,21 +3563,29 @@ def unit_documentation(
     overview: UnitOverview,
     assessments: Mapping[str, ReadinessAssessment],
 ) -> None:
-    st.markdown('<h3 id="unit-documentation">Documentation quality</h3>', unsafe_allow_html=True)
+    ui.section_title("Documentation quality", anchor="unit-documentation")
     for finding in overview.findings:
         summary = ui.unit_finding_summary_html(finding)
+        records = "record" if finding.count == 1 else "records"
+        pairs = "pair" if finding.count == 1 else "pairs"
+        title = {
+            "possible_shared_event": f"Compare {finding.count} {pairs}",
+            "pending_drafts": "Open drafts",
+            "insufficient_history": "View people",
+            "months_without_records": "View months",
+        }.get(finding.code, f"Review {finding.count} {records}")
         with st.container(key=f"unit-documentation-{finding.code}"):
             if not finding.count:
                 st.markdown(summary, unsafe_allow_html=True)
                 continue
             key = f"unit-finding-{finding.code}"
             expanded = st.session_state.get(key, False)
-            details, action = st.columns([5, 1], vertical_alignment="center")
+            details, action = st.columns([2.7, 1.3], vertical_alignment="center")
             with details:
                 st.markdown(summary, unsafe_allow_html=True)
             with action, st.container(horizontal=True, horizontal_alignment="right"):
                 st.button(
-                    "Hide details" if expanded else "View details",
+                    "Hide details" if expanded else title,
                     key=f"unit-toggle-{finding.code}",
                     type="tertiary",
                     on_click=toggle_unit_finding,
@@ -3587,7 +3623,7 @@ def unit_person_row(row: PersonnelRow) -> None:
 
 
 def unit_personnel(overview: UnitOverview) -> None:
-    st.markdown('<h3 id="unit-personnel">Personnel overview</h3>', unsafe_allow_html=True)
+    ui.section_title("Personnel overview", anchor="unit-personnel")
     search_column, filter_column = st.columns(2)
     with search_column:
         query = st.text_input(
@@ -3617,12 +3653,12 @@ def unit_report_export(overview: UnitOverview) -> None:
     scope = "".join(char.lower() if char.isalnum() else "-" for char in report.scope_label)
     filename = f"blastbridge-unit-documentation-{scope}-{period.start}-{period.end}"
     with st.container(key="unit-report-export", border=True):
-        st.markdown("### Export")
+        ui.section_title("Export")
         st.caption(
             f"{report.scope_label} · {period.start:%d %b %Y} to {period.end:%d %b %Y} "
             f"({period.months} months)"
         )
-        with st.container(horizontal=True):
+        with st.container(horizontal=True, horizontal_alignment="right"):
             st.download_button(
                 "Download documentation report (PDF)",
                 render_unit_report_pdf(report),
@@ -3641,9 +3677,9 @@ def unit_report_export(overview: UnitOverview) -> None:
 
 
 def unit_intelligence() -> None:
+    ui.page_layout("wide")
     with st.container(key="unit-intelligence"):
-        ui.brand("Unit Intelligence")
-        subtitle = st.empty()
+        ui.page_header("Unit Intelligence", f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
         with st.container(key="unit-controls", horizontal=True, wrap=True, gap="medium"):
             scope_value = st.segmented_control(
                 "Scope",
@@ -3675,17 +3711,17 @@ def unit_intelligence() -> None:
             section=scope,
         )
         units = sorted({PEOPLE[person_id].unit for person_id in overview.person_ids})
-        subtitle_parts = (
-            overview.scope_label if scope is not None else "All sections",
-            ", ".join(units),
-            f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
-        )
-        subtitle.caption(" · ".join(part for part in subtitle_parts if part))
+        scope_label = overview.scope_label if scope is not None else "All sections"
+        st.caption(" · ".join(part for part in (scope_label, ", ".join(units)) if part))
         unit_metrics(overview)
-        unit_activity(overview.activity)
-        unit_documentation(overview, assessments)
+        with ui.layout_columns("unit", (0.58, 0.42)) as (activity, documentation):
+            with activity, ui.surface("unit-activity"):
+                unit_activity(overview.activity)
+            with documentation, ui.surface("unit-documentation"):
+                unit_documentation(overview, assessments)
+        with ui.surface("unit-personnel"):
+            unit_personnel(overview)
         unit_report_export(overview)
-        unit_personnel(overview)
         with st.expander("About these figures"):
             for limitation in overview.limitations:
                 ui.compact_line(limitation)
@@ -3701,7 +3737,7 @@ def people_list() -> None:
 
 
 def occupational_timeline(history: OccupationalHistory, provenance: Mapping[str, str]) -> None:
-    st.markdown("### Activity timeline")
+    ui.section_title("Activity timeline")
     if history.records:
         values = [
             {
@@ -3774,8 +3810,8 @@ def occupational_timeline(history: OccupationalHistory, provenance: Mapping[str,
 
 
 def occupational_documentation(history: OccupationalHistory) -> None:
-    with st.container(key="occupational-documentation", border=True):
-        st.markdown("### Documentation limitations")
+    with ui.surface("occupational-documentation"):
+        ui.section_title("Documentation limitations")
         for item in history.missing_information:
             ui.compact_line(item.text)
             if item.event_ids:
@@ -3794,31 +3830,24 @@ def occupational_documentation(history: OccupationalHistory) -> None:
 
 
 def occupational_records(history: OccupationalHistory, provenance: Mapping[str, str]) -> None:
-    st.markdown("### Records")
+    ui.section_title("Records")
     if not history.records:
         subject = "matching approved" if history.filters else "approved"
         st.caption(f"No {subject} records available in this reporting period.")
-    for record in reversed(history.records):
-        with st.container(key=f"occupational-record-{record.event_id}"):
-            details, action = st.columns([4, 1], vertical_alignment="center")
-            with details:
-                description = (
-                    f"{record.event_date:%d %b %Y} · {record.weapon_name} · "
-                    f"{label(record.participation_role)} ({record.crew_name})"
+        return
+    with st.container(key="occupational-roster"):
+        st.markdown(ui.OCCUPATIONAL_RECORD_HEADER, unsafe_allow_html=True)
+        for record in reversed(history.records):
+            with st.container(key=f"occupational-record-{record.event_id}"):
+                st.markdown(
+                    ui.occupational_record_cells(record, provenance[record.event_id]),
+                    unsafe_allow_html=True,
                 )
-                count = (
-                    "*Unknown*"
-                    if record.physical_event_count is None
-                    else str(record.physical_event_count)
-                )
-                st.markdown(f"{ui.markdown_text(ui.one_line(description))} · {count}")
-                ui.compact_line(
-                    f"{provenance[record.event_id]} · Evidence {', '.join(record.evidence_refs)}",
-                    muted=True,
-                )
-            with action, st.container(horizontal=True, horizontal_alignment="right"):
-                if st.button("Open record", key=f"occupational-open-{record.event_id}"):
-                    open_review(record.event_id)
+                with st.container(horizontal=True, horizontal_alignment="right", width="content"):
+                    if st.button(
+                        "Open record", key=f"occupational-open-{record.event_id}", type="tertiary"
+                    ):
+                        open_review(record.event_id)
 
 
 def clear_history_filters(keys: tuple[str, ...]) -> None:
@@ -3826,38 +3855,44 @@ def clear_history_filters(keys: tuple[str, ...]) -> None:
         st.session_state[key] = None
 
 
+def history_filter_keys(person_id: str) -> tuple[str, ...]:
+    fields = ("weapon", "role", "count", "source")
+    return tuple(f"history-filter-{person_id}-{field}" for field in fields)
+
+
 def occupational_filter_controls(
     history: OccupationalHistory, weapon_names: Mapping[str, str]
 ) -> OccupationalHistory:
-    keys = tuple(
-        f"history-filter-{history.person.person_id}-{field}"
-        for field in ("weapon", "role", "count", "source")
-    )
+    keys = history_filter_keys(history.person.person_id)
     roles = sorted({record.participation_role for record in history.records})
     sources = sorted({record.record_source for record in history.records})
-    with st.container(key="occupational-filters", horizontal=True, wrap=True):
+    with st.container(key="occupational-filters", horizontal=True, wrap=True, width="content"):
         weapon = st.selectbox(
             "Weapon system",
             (None, *sorted(weapon_names, key=weapon_names.__getitem__)),
             format_func=lambda value: weapon_names.get(value, value) if value else "All",
+            width=155,
             key=keys[0],
         )
         role = st.selectbox(
             "Participation role",
             (None, *roles),
             format_func=lambda value: label(value) if value else "All",
+            width=155,
             key=keys[1],
         )
         count = st.selectbox(
             "Activity count",
             (None, "known", "unknown"),
             format_func=lambda value: value.capitalize() if value else "All",
+            width=155,
             key=keys[2],
         )
         source = st.selectbox(
             "Record source",
             (None, *sources),
             format_func=lambda value: record_source_label(value) if value else "All",
+            width=155,
             key=keys[3],
         )
     selected = HistoryFilters(
@@ -3867,20 +3902,11 @@ def occupational_filter_controls(
         activity_count=count,
         record_source=source,
     )
-    view = filter_history(history, selected)
-    if selected.active:
-        filters = " · ".join(selected.labels())
-        with st.container(key="occupational-filter-banner", horizontal=True, border=True):
-            ui.compact_line(
-                f"Filtered view: {len(view.records)} of {len(history.records)} records · {filters}"
-            )
-            st.button(
-                "Clear filters", type="tertiary", on_click=clear_history_filters, args=(keys,)
-            )
-    return view
+    return filter_history(history, selected)
 
 
 def occupational_history() -> None:
+    ui.page_layout("wide")
     person_id = st.session_state.get("occupational_person_id")
     if person_id not in PEOPLE:
         st.caption("Choose a person to view their occupational history.")
@@ -3889,27 +3915,49 @@ def occupational_history() -> None:
     with st.container(key="occupational-history"):
         person = PEOPLE[person_id]
         from_unit = st.session_state.get("occupational_origin") == "unit"
-        back_label = "← Unit Intelligence" if from_unit else f"← {person.display_name}"
-        if ui.action(back_label, "occupational-back"):
-            if from_unit:
-                st.switch_page(PAGES["unit"])
-                return
+
+        def back_to_profile() -> None:
             open_history(person_id)
-        ui.brand(person.display_name)
-        ui.compact_line(f"{person.section} · {person.unit}", muted=True)
-        months = st.segmented_control(
-            "Reporting period",
-            (6, 12, 24),
-            default=12,
-            format_func=lambda value: f"{value} months",
-            key="occupational-months",
-            required=True,
+
+        origin = ("Unit Intelligence", PAGES["unit"]) if from_unit else ("People", PAGES["history"])
+        ui.page_header(
+            "Occupational history",
+            f"{person.display_name} · {person.section} · {person.unit}",
+            breadcrumb=(
+                origin,
+                (person.display_name, back_to_profile),
+                ("Occupational history", None),
+            ),
         )
-        period = trailing_period(ANALYSIS_AS_OF, months)
-        history = build_person_history(CONN, person_id, period=period, generated_on=date.today())
-        weapon_names = {record.weapon_system_id: record.weapon_name for record in history.records}
-        view = occupational_filter_controls(history, weapon_names)
+        with st.container(key="occupational-controls", horizontal=True, wrap=True):
+            months = st.segmented_control(
+                "Reporting period",
+                (6, 12, 24),
+                default=12,
+                format_func=lambda value: f"{value} months",
+                key="occupational-months",
+                required=True,
+            )
+            period = trailing_period(ANALYSIS_AS_OF, months)
+            history = build_person_history(
+                CONN, person_id, period=period, generated_on=date.today()
+            )
+            weapon_names = {
+                record.weapon_system_id: record.weapon_name for record in history.records
+            }
+            view = occupational_filter_controls(history, weapon_names)
         is_filtered = view.filters is not None
+        if view.filters is not None:
+            labels = " · ".join(view.filters.labels())
+            with st.container(key="occupational-filter-banner", horizontal=True, border=True):
+                count = f"{len(view.records)} of {len(history.records)} records"
+                ui.compact_line(f"Filtered view: {count} · {labels}")
+                st.button(
+                    "Clear filters",
+                    type="tertiary",
+                    on_click=clear_history_filters,
+                    args=(history_filter_keys(person_id),),
+                )
         st.markdown(
             ui.occupational_summary_html(view.summary, view.period.end, filtered=is_filtered),
             unsafe_allow_html=True,
@@ -3920,109 +3968,106 @@ def occupational_history() -> None:
             )
             for record in view.records
         }
-        occupational_timeline(view, provenance)
-        occupational_documentation(view)
-        occupational_records(view, provenance)
+        with ui.layout_columns("occupational", (0.64, 0.36)) as (activity, context):
+            with activity, ui.surface("occupational-activity"):
+                occupational_timeline(view, provenance)
+            with context:
+                occupational_documentation(view)
+                filename = f"blastbridge-occupational-history-{person_id}-{history.period.end}"
+                with st.container(key="occupational-export", border=True):
+                    ui.section_title("Export")
+                    export_history = history
+                    if is_filtered:
+                        export_scope = st.radio(
+                            "Export scope",
+                            ("Export filtered view", "Export full period"),
+                            horizontal=True,
+                            key=f"occupational-export-scope-{person_id}",
+                        )
+                        if export_scope == "Export filtered view":
+                            export_history = view
+                            filename += "-filtered"
+                    else:
+                        st.caption("Full-period export")
+                    st.caption(
+                        f"Report generated: {history.generated_on:%d %b %Y} · "
+                        f"Records through: {history.period.end:%d %b %Y} (analysis date)"
+                    )
+                    with st.container(horizontal=True, wrap=True):
+                        st.download_button(
+                            "Download PDF report",
+                            data=render_history_pdf(export_history),
+                            file_name=f"{filename}.pdf",
+                            mime="application/pdf",
+                            on_click="ignore",
+                            type="primary",
+                        )
+                        st.download_button(
+                            "Download JSON",
+                            data=history_json(export_history),
+                            file_name=f"{filename}.json",
+                            mime="application/json",
+                            on_click="ignore",
+                            type="secondary",
+                        )
+                    st.caption(
+                        "Both files are generated from the same report. "
+                        f"JSON schema {export_history.schema_id} v{export_history.schema_version}."
+                    )
 
-        filename = f"blastbridge-occupational-history-{person_id}-{history.period.end}"
-        with st.container(key="occupational-export", border=True):
-            st.markdown("### Export")
-            export_history = history
-            if is_filtered:
-                export_scope = st.radio(
-                    "Export scope",
-                    ("Export filtered view", "Export full period"),
-                    horizontal=True,
-                    key=f"occupational-export-scope-{person_id}",
+        with ui.surface("occupational-records"):
+            occupational_records(view, provenance)
+
+
+def person_selected_day(
+    selected: date | None,
+    person_id: str,
+    entries: Sequence[HistoryEntry],
+    reports: Sequence[SymptomReport],
+) -> None:
+    if selected:
+        with st.container(key="person-selected-day"):
+            with st.container(key="selected-day-heading-person"):
+                heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
+                with heading_column:
+                    ui.section_title(f"{selected:%B} {selected.day}")
+                with log_column:
+                    if can_record_on(selected, date.today()):
+                        if ui.action("+ Log symptom", "symptom-log", primary=True):
+                            clear_symptom_state()
+                            st.session_state["sym_person"] = person_id
+                            st.session_state["sym_open"] = True
+                            st.session_state["sym_restore"] = {"sym_w_date": selected}
+            day_entries = [entry for entry in entries if entry.event_date == selected]
+            day_reports = [report for report in reports if report.draft.report_date == selected]
+            if not day_entries and not day_reports:
+                st.caption("No records on this date.")
+            for entry in day_entries:
+                st.write(f"**{entry.weapon_name}** · {entry.position.label}")
+                st.caption(f"Physical events: {count_text(entry.physical_event_count)}")
+                fallback = short_provenance(entry.intake_source, EventStatus.APPROVED)
+                ui.compact_line(
+                    history_record_provenance(entry.event_id, entry.intake_source, fallback),
+                    muted=True,
                 )
-                if export_scope == "Export filtered view":
-                    export_history = view
-                    filename += "-filtered"
-            else:
-                st.caption("Full-period export")
-            st.caption(
-                f"Report generated: {history.generated_on:%d %b %Y} · "
-                f"Records through: {history.period.end:%d %b %Y} (analysis date)"
-            )
-            with st.container(horizontal=True, wrap=True):
-                st.download_button(
-                    "Download PDF report",
-                    data=render_history_pdf(export_history),
-                    file_name=f"{filename}.pdf",
-                    mime="application/pdf",
-                    on_click="ignore",
-                    type="primary",
+            for report in day_reports:
+                st.write("**Symptom report**")
+                st.write(
+                    ", ".join(item.label for item in report.draft.symptoms)
+                    or "No symptoms recorded"
                 )
-                st.download_button(
-                    "Download JSON",
-                    data=history_json(export_history),
-                    file_name=f"{filename}.json",
-                    mime="application/json",
-                    on_click="ignore",
-                    type="secondary",
+                st.caption(report.draft.temporal_relationship.label)
+                st.caption(
+                    f"{report.draft.persistence.label} · {report.draft.functional_impact.label}"
                 )
-            st.caption(
-                "Both files are generated from the same report. "
-                f"JSON schema {export_history.schema_id} v{export_history.schema_version}."
-            )
+                followup_card(evaluate(report.draft))
 
 
-def history() -> None:
-    chosen = st.session_state.pop("history_person_id", None)
-    if chosen:
-        st.session_state["people_person"] = chosen
-    person_id = st.session_state.get("people_person")
-    if person_id not in PEOPLE:
-        ui.brand("People")
-        query = (
-            st.text_input(
-                "Search people",
-                key="people_search",
-                placeholder="Search people",
-                label_visibility="collapsed",
-            )
-            .strip()
-            .casefold()
-        )
-        assessments = all_readiness(ANALYSIS_AS_OF)
-        matches = [
-            p
-            for p in PEOPLE.values()
-            if query in f"{p.display_name} {p.callsign} {p.section}".casefold()
-        ]
-        if not matches:
-            st.caption("No personnel match your search.")
-        for p in matches:
-            status = assessments[p.person_id].overall_readiness_status
-            if ui.row(
-                p.display_name,
-                p.section,
-                state="" if status is ReadinessStatus.ROUTINE_MONITORING else status.label,
-                tone=ui.attention_tone(status),
-                key=f"people-{p.person_id}",
-                avatar=True,
-            ):
-                open_history(p.person_id)
-        ui.demo_details(DEMO_ARRANGEMENT_NOTE)
-        return
-
-    if ui.action("← People", "back-people"):
-        st.session_state.pop("people_person", None)
-        clear_symptom_state()
-        st.switch_page(PAGES["history"])
-    p = PEOPLE[person_id]
-    entries = store.member_history(CONN, person_id)
-    reports = store.list_symptom_reports(CONN, person_id)
-    visible_reports = [report for report in reports if report.draft.report_date <= ANALYSIS_AS_OF]
-    assessment = readiness_for(person_id, ANALYSIS_AS_OF)
+def person_insights(
+    assessment: ReadinessAssessment, visible_reports: Sequence[SymptomReport]
+) -> None:
     pattern = assessment.ml_pattern
-    with st.container(key="person-header"):
-        ui.profile(p.display_name)
-        ui.brand(p.display_name)
-        st.caption(f"{p.section} · {p.unit}")
-        st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
-        if st.button("Occupational history", key="person-occupational-history"):
-            open_occupational_history(person_id)
+    ui.section_title("Insights")
     status = assessment.overall_readiness_status
     if status is ReadinessStatus.ROUTINE_MONITORING:
         st.caption(status.label)
@@ -4038,49 +4083,6 @@ def history() -> None:
                 with st.container(key="followup-action-person"):
                     if st.button("View Follow-up"):
                         st.switch_page(PAGES["followup"])
-    with ui.surface("person"):
-        selected = render_calendar(
-            "person", person_marks(entries, reports, ANALYSIS_AS_OF), person=True
-        )
-        if selected:
-            with st.container(key="person-selected-day"):
-                with st.container(key="selected-day-heading-person"):
-                    heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
-                    with heading_column:
-                        st.subheader(f"{selected:%B} {selected.day}")
-                    with log_column:
-                        if can_record_on(selected, date.today()):
-                            if ui.action("+ Log symptom", "symptom-log", primary=True):
-                                clear_symptom_state()
-                                st.session_state["sym_person"] = person_id
-                                st.session_state["sym_open"] = True
-                                st.session_state["sym_restore"] = {"sym_w_date": selected}
-                day_entries = [entry for entry in entries if entry.event_date == selected]
-                day_reports = [report for report in reports if report.draft.report_date == selected]
-                if not day_entries and not day_reports:
-                    st.caption("No records on this date.")
-                for entry in day_entries:
-                    st.write(f"**{entry.weapon_name}** · {entry.position.label}")
-                    st.caption(f"Physical events: {count_text(entry.physical_event_count)}")
-                    fallback = short_provenance(entry.intake_source, EventStatus.APPROVED)
-                    ui.compact_line(
-                        history_record_provenance(entry.event_id, entry.intake_source, fallback),
-                        muted=True,
-                    )
-                for report in day_reports:
-                    st.write("**Symptom report**")
-                    st.write(
-                        ", ".join(item.label for item in report.draft.symptoms)
-                        or "No symptoms recorded"
-                    )
-                    st.caption(report.draft.temporal_relationship.label)
-                    st.caption(
-                        f"{report.draft.persistence.label} · {report.draft.functional_impact.label}"
-                    )
-                    followup_card(evaluate(report.draft))
-    symptom_form(person_id)
-
-    st.subheader("Insights")
     with st.container(key="insight-exposure"):
         if pattern is None or pattern.status is PatternStatus.PATTERN_NOT_AVAILABLE:
             summary = PatternStatus.PATTERN_NOT_AVAILABLE.label
@@ -4122,6 +4124,106 @@ def history() -> None:
         with ui.insight("Follow-up", summary, tone):
             st.caption("See Follow-up guidance & sources for confirmed reports and guidance.")
 
+
+def history() -> None:
+    ui.page_layout("wide")
+    chosen = st.session_state.pop("history_person_id", None)
+    if chosen:
+        st.session_state["people_person"] = chosen
+    person_id = st.session_state.get("people_person")
+    if person_id not in PEOPLE:
+        ui.page_header("People", "Personnel roster")
+        query = (
+            st.text_input(
+                "Search people",
+                key="people_search",
+                placeholder="Search people",
+                label_visibility="collapsed",
+            )
+            .strip()
+            .casefold()
+        )
+        assessments = all_readiness(ANALYSIS_AS_OF)
+        matches = [
+            p
+            for p in PEOPLE.values()
+            if query in f"{p.display_name} {p.callsign} {p.section}".casefold()
+        ]
+        if not matches:
+            st.caption("No personnel match your search.")
+        for p in matches:
+            status = assessments[p.person_id].overall_readiness_status
+            if ui.row(
+                p.display_name,
+                p.section,
+                state="" if status is ReadinessStatus.ROUTINE_MONITORING else status.label,
+                tone=ui.attention_tone(status),
+                key=f"people-{p.person_id}",
+                avatar=True,
+            ):
+                open_history(p.person_id)
+        ui.demo_details(DEMO_ARRANGEMENT_NOTE)
+        return
+
+    p = PEOPLE[person_id]
+    entries = store.member_history(CONN, person_id)
+    reports = store.list_symptom_reports(CONN, person_id)
+    visible_reports = [report for report in reports if report.draft.report_date <= ANALYSIS_AS_OF]
+    assessment = readiness_for(person_id, ANALYSIS_AS_OF)
+    pattern = assessment.ml_pattern
+
+    def back_to_people() -> None:
+        st.session_state.pop("people_person", None)
+        clear_symptom_state()
+        st.switch_page(PAGES["history"])
+
+    def person_actions() -> None:
+        if st.button("Occupational history", key="person-occupational-history", type="primary"):
+            open_occupational_history(person_id)
+
+    ui.page_header(
+        p.display_name,
+        f"{p.section} · {p.unit} · Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        breadcrumb=(("People", back_to_people), (p.display_name, None)),
+        actions=person_actions,
+        avatar=p.display_name,
+    )
+    with st.container(key="person-status-tags", horizontal=True):
+        pattern_status = pattern.status if pattern else PatternStatus.PATTERN_NOT_AVAILABLE
+        elevated = pattern_status is PatternStatus.ATYPICAL_ELEVATED_ACTIVITY
+        pattern_tone = "review" if elevated else ""
+        st.markdown(
+            ui.status_tag(f"Occupational pattern · {pattern_status.label}", pattern_tone),
+            unsafe_allow_html=True,
+        )
+        followup_status = assessment.symptom_followup_status
+        if followup_status is FollowUpState.URGENT_EVALUATION_RECOMMENDED:
+            tone = "urgent"
+        elif followup_status is FollowUpState.FOLLOW_UP_SUGGESTED:
+            tone = "followup"
+        else:
+            tone = ""
+        followup_text = followup_status.label if followup_status else "No confirmed symptom reports"
+        st.markdown(
+            ui.status_tag(f"Medical follow-up · {followup_text}", tone),
+            unsafe_allow_html=True,
+        )
+    with ui.layout_columns("person", (0.62, 0.38)) as (calendar, context):
+        with calendar, ui.surface("person"):
+            ui.section_title("Personnel calendar")
+            selected = render_calendar(
+                "person", person_marks(entries, reports, ANALYSIS_AS_OF), person=True
+            )
+        with context:
+            with ui.surface("person-day"):
+                person_selected_day(selected, person_id, entries, reports)
+            with ui.surface("person-insights"):
+                person_insights(assessment, visible_reports)
+    if st.session_state.get("sym_open"):
+        with ui.surface("symptom-form"):
+            symptom_form(person_id)
+    else:
+        symptom_form(person_id)
     ask_workspace(person_id)
     with st.expander("Why was this surfaced?"):
         for evidence in assessment.evidence_lines:
@@ -4290,7 +4392,7 @@ try:
             st.session_state.pop(session_key, None)
     st.session_state["previous_page"] = current_page
     pending_count = len(store.list_events(CONN, EventStatus.DRAFT, limit=-1))
-    ui.navigation(PAGES, current_page, pending_count)
+    ui.navigation(PAGES, current_page, pending_count, ANALYSIS_AS_OF)
     page.run()
 finally:
     CONN.close()
