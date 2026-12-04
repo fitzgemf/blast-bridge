@@ -44,7 +44,7 @@ from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 CSS = """
 <style>
-:root {--bb-ink:#181C20; --bb-muted:#66707A; --bb-line:#D9DEE2; --bb-line-strong:#C5CBD0;
+:root {--bb-ink:#181C20; --bb-muted:#525C66; --bb-line:#D9DEE2; --bb-line-strong:#C5CBD0;
   --bb-page:#F3F4F5; --bb-surface:#FFFFFF; --bb-subtle:#ECEFF1; --bb-shell:#20252B;
   --bb-accent:#663845; --bb-accent-hover:#522D38; --bb-soft:#EFE8EA;
   --bb-review:#52687A; --bb-followup:#94631E; --bb-urgent:#AA3939; --bb-approved:#426852;
@@ -592,10 +592,10 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-intelligence .st-key-unit-metrics > [data-testid="stLayoutWrapper"] {
   min-width:0; width:100%;}
 .st-key-unit-intelligence [class*="st-key-unit-metric-"] {
-  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
-  border-radius:6px; padding:10px; gap:3px; height:100%; min-width:0;}
+  border:1px solid var(--bb-line); background:var(--bb-surface);
+  border-radius:6px; padding:10px 12px 6px; gap:2px; height:100%; min-width:0;}
 .st-key-unit-intelligence .bb-history-tile {
-  display:grid; grid-template-rows:minmax(30px,auto) auto minmax(36px,auto);
+  display:grid; grid-template-rows:minmax(16px,auto) auto minmax(18px,auto);
   align-content:start; border:0; padding:0;}
 .st-key-unit-intelligence .bb-history-tile .bb-label {line-height:1.25; margin:0;}
 .st-key-unit-intelligence .bb-history-tile .bb-history-value {margin:0;}
@@ -676,7 +676,7 @@ input, textarea {background:var(--bb-surface)!important;}
 :is(.st-key-resolve-workspace,.st-key-import-workspace) .bb-history-tiles {
   display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
 .st-key-import-workspace .bb-history-tile {
-  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border:1px solid var(--bb-line); background:var(--bb-surface);
   border-radius:5px; padding:10px;}
 .st-key-import-workspace .bb-history-value {font:600 24px Georgia,serif;}
 .st-key-resolve-comparison [class*="st-key-resolve-field-"] {
@@ -768,6 +768,62 @@ input, textarea {background:var(--bb-surface)!important;}
   border:0!important; background:transparent!important; padding:0!important;
   box-shadow:none!important;}
 .bb-doc-legend {font-size:12px; color:var(--bb-muted); margin:4px 0;}
+/* Final polish */
+[data-testid="stHeaderActionElements"], h1 a[href^="#"], h2 a[href^="#"], h3 a[href^="#"] {
+  display:none!important;}
+[class*="st-key-nav-item-inbox-"] {position:relative;}
+[class*="st-key-nav-item-inbox-"] [data-testid="stPageLink"] a {padding-right:34px;}
+[class*="st-key-nav-item-inbox-"] [data-testid="stElementContainer"]:has(.bb-nav-count) {
+  position:absolute; right:8px; top:50%; transform:translateY(-50%); width:auto!important;
+  pointer-events:none;}
+.bb-nav-count {display:inline-block; min-width:18px; padding:0 5px; border-radius:9px;
+  background:var(--bb-accent); color:white; font-size:11px; font-weight:650; line-height:18px;
+  text-align:center; font-variant-numeric:tabular-nums;}
+[class*="st-key-ask-workspace-"] {margin:0; padding:20px; gap:10px;}
+[class*="st-key-ask-workspace-"] h3 {font-size:17px!important; padding:0!important;}
+[class*="st-key-ask-results-"] {background:var(--bb-surface); border:1px solid var(--bb-line);
+  border-radius:6px; padding:20px; margin-top:16px;}
+.st-key-surface-attention [class*="st-key-listrow-"] [data-testid="stButton"] button {
+  padding-top:8px; padding-bottom:8px;}
+.st-key-surface-attention [class*="st-key-listrow-"] button p {line-height:1.4;}
+.st-key-surface-attention [class*="st-key-listrow-"] button p strong {font-size:14px;}
+[class*="st-key-surface-"] {padding:16px 20px;}
+@media (max-width:850px) {[class*="st-key-surface-"] {padding:16px;}}
+.st-key-unit-intelligence .bb-unit-finding-detail {line-height:1.35;}
+.st-key-unit-intelligence [class*="st-key-unit-documentation-"] {padding:6px 12px;}
+.st-key-unit-report-export {gap:2px;}
+.st-key-unit-report-export [data-testid="stCaptionContainer"] p {
+  text-align:right; font-size:12px; margin:0;}
+.st-key-review-queue {gap:0!important; background:var(--bb-surface);
+  border:1px solid var(--bb-line); border-radius:6px; padding:4px 12px;}
+.st-key-review-queue :is([class*="st-key-review-queue-row-"],.bb-queue-header) {
+  display:grid; grid-template-columns:minmax(0,1fr) 112px; align-items:center; gap:8px;
+  padding:8px 4px;}
+.st-key-review-queue [class*="st-key-review-queue-row-"] {
+  border-top:1px solid var(--bb-line); min-height:52px;}
+.st-key-review-queue [class*="st-key-review-queue-row-"]:hover {background:var(--bb-page);}
+.st-key-review-queue .bb-queue-header {color:var(--bb-muted); font-size:11px; font-weight:650;
+  text-transform:uppercase; letter-spacing:.04em;}
+.bb-queue-cells {display:grid; align-items:center; gap:12px;
+  grid-template-columns:96px minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.5fr) 190px;}
+.bb-queue-cells > * {min-width:0; overflow-wrap:break-word;}
+.bb-queue-data {font-size:13px; line-height:1.35;}
+.bb-queue-record strong {display:block; font-weight:650;}
+.bb-queue-record small, .bb-queue-source {color:var(--bb-muted); font-size:12px;}
+.bb-queue-record small {display:block;}
+.bb-queue-date {font-variant-numeric:tabular-nums; white-space:nowrap;}
+.bb-queue-action {text-align:right;}
+.st-key-review-queue [class*="st-key-review-queue-row-"] [data-testid="stButton"] {
+  display:flex; justify-content:flex-end;}
+.st-key-review-queue button[kind="tertiary"] {color:var(--bb-accent); font-weight:600;}
+.st-key-review-queue button[kind="tertiary"] p {font-size:13px; white-space:nowrap;}
+@media (max-width:900px) {
+  .bb-queue-cells {grid-template-columns:88px minmax(0,1fr) minmax(0,1fr);}
+  .bb-queue-cells > :nth-child(3), .bb-queue-cells > :nth-child(4) {display:none;}
+}
+.st-key-evidence-map {border:1px solid var(--bb-line); border-radius:6px;
+  background:var(--bb-surface); padding:12px 16px; gap:6px;}
+.st-key-evidence-map [data-testid="stMermaidChart"] {background:var(--bb-surface);}
 </style>
 """
 
@@ -779,7 +835,12 @@ def install() -> None:
 def page_layout(mode: Literal["wide", "focused"]) -> None:
     """Set the page's readable width while preserving the common shell and gutters."""
     width = {"wide": 1360, "focused": 960}[mode]
-    st.html(f"<style>.block-container{{max-width:{width}px!important}}</style>")
+    nav = (
+        ".st-key-app-nav{width:min(1312px,calc(100vw - 64px));left:50%;transform:translateX(-50%)}"
+        if mode == "focused"
+        else ""
+    )
+    st.html(f"<style>.block-container{{max-width:{width}px!important}}{nav}</style>")
 
 
 @contextmanager
@@ -1315,6 +1376,28 @@ UNIT_PERSONNEL_HEADER_HTML = (
 )
 
 
+REVIEW_QUEUE_HEADER_HTML = (
+    '<div class="bb-queue-header"><div class="bb-queue-cells">'
+    "<span>Date</span><span>Training record</span><span>Crew</span><span>Source</span>"
+    '<span>Status</span></div><span class="bb-queue-action">Action</span></div>'
+)
+
+
+def review_queue_cells_html(
+    *, event_date: date, record: str, record_id: str, crew: str, source: str, status: str
+) -> str:
+    """One review-queue row; every value is escaped and comes from the stored draft."""
+    return (
+        '<div class="bb-queue-cells bb-queue-data">'
+        f'<span class="bb-queue-date">{event_date:%d %b %Y}</span>'
+        f'<span class="bb-queue-record"><strong>{escape(one_line(record))}</strong>'
+        f"<small>{escape(one_line(record_id))}</small></span>"
+        f"<span>{escape(one_line(crew))}</span>"
+        f'<span class="bb-queue-source">{escape(one_line(source))}</span>'
+        f"<span>{status_tag(status, 'review')}</span></div>"
+    )
+
+
 def unit_person_cells_html(row: PersonnelRow) -> str:
     """Format compact display cells while preserving full status labels in tooltips."""
     pattern, followup = row.pattern_status, row.followup_state
@@ -1395,13 +1478,20 @@ def navigation(pages: dict, current_page: str, pending_count: int, analysis_date
         )
         for key, title in zip(
             ("dashboard", "unit", "history", "inbox"),
-            ("Home", "Unit", "People", review_badge(pending_count)),
+            ("Home", "Unit", "People", "Review"),
             strict=True,
         ):
             with st.container(
                 key=f"nav-item-{key}-{'active' if key == active else 'idle'}", width="content"
             ):
                 st.page_link(pages[key], label=title)
+                if key == "inbox" and pending_count > 0:
+                    # The count sits beside the label; the link text stays "Review".
+                    st.markdown(
+                        f'<span class="bb-nav-count" title="{escape(review_badge(pending_count))}'
+                        f' awaiting approval">{pending_count}</span>',
+                        unsafe_allow_html=True,
+                    )
         with st.container(key="app-disclosure", width="content"):
             st.markdown(
                 '<span class="bb-app-disclosure">Fictional demonstration data · '

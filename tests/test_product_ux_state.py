@@ -122,8 +122,9 @@ def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
         ("dashboard", "Home"),
         ("unit", "Unit"),
         ("history", "People"),
-        ("inbox", "Review 2"),
+        ("inbox", "Review"),
     ]
+    assert any('class="bb-nav-count"' in text and ">2</span>" in text for text in headings)
     assert any("BlastBridge" in text for text in headings)
     disclosure = "Fictional demonstration data · Analysis date 19 Oct 2026"
     assert any(disclosure in text for text in headings)

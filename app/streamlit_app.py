@@ -907,11 +907,16 @@ def render_source_comparison(
     names: Mapping[str, str],
     weapon_names: Mapping[str, str],
 ) -> None:
-    st.subheader("Evidence map")
-    st.mermaid_chart(
-        evidence_map(comparison, proposal, candidate, names),
-        alt="Source records, shared participants and evidence leading to human review.",
-    )
+    with st.container(key="evidence-map"):
+        ui.section_title("Evidence map")
+        st.caption(
+            "Read left to right: the source records, the participants they share, the compared "
+            "fields, and the human review step. Nothing is merged without approval."
+        )
+        st.mermaid_chart(
+            evidence_map(comparison, proposal, candidate, names),
+            alt="Source records, shared participants and evidence leading to human review.",
+        )
     st.dataframe(
         [
             {
@@ -1341,6 +1346,7 @@ def use_demo_date() -> None:
 
 
 def ask_workspace(person_id: str | None = None) -> None:
+    """The question composer; the answer renders separately in ask_results."""
     scope = person_id or "home"
     s = st.session_state
     with st.container(key=f"ask-workspace-{scope}"):
@@ -1367,7 +1373,6 @@ def ask_workspace(person_id: str | None = None) -> None:
             for label, name in suggestions:
                 if st.button(label, key=f"ask-suggest-{scope}-{name}", type="tertiary"):
                     submit_analyst(scope, person_id, label, replay_name=name)
-        run = s.get(f"ask_run_{scope}")
         if s.get(f"ask_live_fallback_{scope}"):
             st.caption("Live AI unavailable — showing the recorded demo response")
         if s.get(f"ask_notice_{scope}"):
@@ -1378,32 +1383,41 @@ def ask_workspace(person_id: str | None = None) -> None:
                     key=f"ask-demo-date-{scope}",
                     on_click=use_demo_date,
                 )
-        if run is not None:
-            subject = run.response.person_id if run.response else None
-            if person_id and subject and run.fingerprint is not None:
-                # The fingerprint was taken for the person the answer is about.
-                fingerprint = evidence_fingerprint(
-                    subject, analyst_context(person_id), analyst_data(include_catalog=False)
-                )
-                if is_stale(run, fingerprint):
-                    st.info("Evidence changed since this analysis.")
-                    if st.button("Run updated analysis", key=f"ask-update-{scope}"):
-                        submit_analyst(scope, person_id, None, stale=True)
-            analyst_result(run, scope, person_id)
-            if (
-                run.grounded
-                and run.response
-                and run.response.clarification
-                and s.get(f"ask_replay_{scope}") == ("log_event", 0)
-                and not live_available()
-            ):
-                reply = "Launcher 1. Launcher 2 fired too but I don't know how many."
-                if st.button(reply, key=f"ask-clarify-{scope}", type="tertiary"):
-                    submit_analyst(scope, person_id, reply, replay_name="log_event", replay_index=1)
-            if st.button("Start over", key=f"ask-start-over-{scope}", type="tertiary"):
-                for prefix in ("ask_conversation", "ask_run", "ask_replay", "ask_notice"):
-                    s.pop(f"{prefix}_{scope}", None)
-                st.rerun()
+
+
+def ask_results(person_id: str | None = None) -> None:
+    """The answer workspace for the composer's scope, full width beneath the page's main row."""
+    scope = person_id or "home"
+    s = st.session_state
+    run = s.get(f"ask_run_{scope}")
+    if run is None:
+        return
+    with st.container(key=f"ask-results-{scope}"):
+        subject = run.response.person_id if run.response else None
+        if person_id and subject and run.fingerprint is not None:
+            # The fingerprint was taken for the person the answer is about.
+            fingerprint = evidence_fingerprint(
+                subject, analyst_context(person_id), analyst_data(include_catalog=False)
+            )
+            if is_stale(run, fingerprint):
+                st.info("Evidence changed since this analysis.")
+                if st.button("Run updated analysis", key=f"ask-update-{scope}"):
+                    submit_analyst(scope, person_id, None, stale=True)
+        analyst_result(run, scope, person_id)
+        if (
+            run.grounded
+            and run.response
+            and run.response.clarification
+            and s.get(f"ask_replay_{scope}") == ("log_event", 0)
+            and not live_available()
+        ):
+            reply = "Launcher 1. Launcher 2 fired too but I don't know how many."
+            if st.button(reply, key=f"ask-clarify-{scope}", type="tertiary"):
+                submit_analyst(scope, person_id, reply, replay_name="log_event", replay_index=1)
+        if st.button("Start over", key=f"ask-start-over-{scope}", type="tertiary"):
+            for prefix in ("ask_conversation", "ask_run", "ask_replay", "ask_notice"):
+                s.pop(f"{prefix}_{scope}", None)
+            st.rerun()
 
 
 def home_selected_day(
@@ -1476,15 +1490,17 @@ def dashboard() -> None:
     assessments = all_readiness(ANALYSIS_AS_OF)
     marks = organization_marks(approved, reports, ANALYSIS_AS_OF)
     with ui.layout_columns("home", (0.62, 0.38)) as (calendar, context):
-        with calendar, ui.surface("org"):
-            selected = render_calendar("org", marks, person=False)
+        with calendar:
+            with ui.surface("org"):
+                selected = render_calendar("org", marks, person=False)
+            ask_workspace()
         with context:
             with ui.surface("org-day"):
                 home_selected_day(selected, approved, marks)
             with ui.surface("attention"):
                 home_attention(assessments)
 
-    ask_workspace()
+    ask_results()
     ui.demo_details(DEMO_ARRANGEMENT_NOTE)
     with st.expander("Demo / Advanced"):
         st.date_input("Analysis as of", key="analysis_as_of", max_value=date.today())
@@ -3643,25 +3659,46 @@ def inbox() -> None:
         drafts = store.list_events(CONN, EventStatus.DRAFT, limit=-1)
         if not drafts:
             ui.empty_state()
-        for event in drafts:
-            d = event.draft
-            crew_text = f"{len(d.crews)} {'crew' if len(d.crews) == 1 else 'crews'}"
-            if ui.row(
-                f"{d.event_date.day} {d.event_date:%b} · {d.weapon_name} · {crew_text}",
-                (
-                    f"Imported · {event.external_ref.source_system} · "
-                    f"{event.external_ref.external_record_id}"
-                    if event.external_ref is not None
-                    else record_provenance(event)
-                    if event.amends
-                    else reconstruction_provenance(event)
-                    or short_provenance(event.intake_source, event.status)
-                ),
-                state="Awaiting approval",
-                tone="violet",
-                key=f"inbox-{event.event_id}",
-            ):
-                open_review(event.event_id)
+        else:
+            st.caption(
+                f"{len(drafts)} training {'draft' if len(drafts) == 1 else 'drafts'} awaiting "
+                "human approval. Nothing enters personnel history until it is approved."
+            )
+            with st.container(key="review-queue"):
+                st.markdown(ui.REVIEW_QUEUE_HEADER_HTML, unsafe_allow_html=True)
+                for index, event in enumerate(drafts):
+                    d = event.draft
+                    if event.external_ref is not None:
+                        source = (
+                            f"Imported · {event.external_ref.source_system} · "
+                            f"{event.external_ref.external_record_id}"
+                        )
+                    elif event.amends:
+                        source = record_provenance(event)
+                    else:
+                        source = reconstruction_provenance(event) or short_provenance(
+                            event.intake_source, event.status
+                        ).removesuffix(" · awaiting human approval")
+                    crews = f"{len(d.crews)} {'crew' if len(d.crews) == 1 else 'crews'}"
+                    people = "person" if d.participant_count == 1 else "personnel"
+                    with st.container(key=f"review-queue-row-{index}"):
+                        st.markdown(
+                            ui.review_queue_cells_html(
+                                event_date=d.event_date,
+                                record=f"{d.weapon_name} · {label(d.training_context)}",
+                                record_id=event.event_id,
+                                crew=f"{crews} · {d.participant_count} {people}",
+                                source=source,
+                                status="Correction awaiting approval"
+                                if event.amends
+                                else "Awaiting approval",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "Review draft", key=f"inbox-{event.event_id}", type="tertiary"
+                        ):
+                            open_review(event.event_id)
     with guidance:
         followup_list("inbox-followup")
         with st.expander("Official resources"):
@@ -3680,6 +3717,13 @@ def select_unit_metric(target: str, finding_codes: tuple[str, ...]) -> None:
 def unit_metrics(overview: UnitOverview) -> None:
     findings = {finding.code for finding in overview.findings if finding.count}
     anchors = {"all": "unit-personnel", "activity": "unit-activity"}
+    labels = {
+        "all": "View personnel",
+        "activity": "View activity",
+        "priority": "Show personnel",
+        "unknown_activity_count": "Review records",
+        "pending_drafts": "Show findings",
+    }
     with st.container(key="unit-metrics", horizontal=True):
         for target, title, value, detail in ui.unit_metric_tiles(overview.metrics):
             with st.container(key=f"unit-metric-{target}"):
@@ -3693,12 +3737,13 @@ def unit_metrics(overview: UnitOverview) -> None:
                     anchor = "unit-documentation"
                 if anchor:
                     st.markdown(
-                        f'<a class="bb-unit-view" href="#{anchor}" target="_self">View</a>',
+                        f'<a class="bb-unit-view" href="#{anchor}" target="_self">'
+                        f"{labels.get(target, 'View')}</a>",
                         unsafe_allow_html=True,
                     )
                 else:
                     st.button(
-                        "View",
+                        labels.get(target, "View"),
                         key=f"unit-view-{target}",
                         type="tertiary",
                         on_click=select_unit_metric,
@@ -3751,7 +3796,14 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
             color=alt.Color(
                 "count_status:N",
                 scale=alt.Scale(domain=segments, range=["#AAB8BF", "#52687A"]),
-                legend=alt.Legend(title=None, orient="bottom", labelLimit=260),
+                legend=alt.Legend(
+                    title=None,
+                    orient="top",
+                    direction="horizontal",
+                    labelLimit=260,
+                    labelColor="#3F4850",
+                    labelFontSize=12,
+                ),
             ),
             order=alt.Order("count_status:N", sort="descending"),
         )
@@ -3761,13 +3813,20 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
         y=alt.YDatum(0)
     )
     empty_label = empty.mark_text(
-        text="No records", angle=270, align="left", dx=6, color="#66707A", fontSize=10
+        text="No records", angle=270, align="left", dx=6, color="#4F5963", fontSize=10
     ).encode(y=alt.YDatum(0))
     chart = (
         (bars + marker + empty_label)
-        .properties(height=260, background="#FFFFFF")
+        .properties(height=250, background="#FFFFFF")
         .configure_view(stroke=None)
-        .configure_axis(labelColor="#66707A", gridColor="#ECEFF1", domainColor="#D9DEE2")
+        .configure_axis(
+            labelColor="#3F4850",
+            labelFontSize=11,
+            titleColor="#3F4850",
+            titleFontWeight=600,
+            gridColor="#ECEFF1",
+            domainColor="#D9DEE2",
+        )
     )
     st.altair_chart(
         chart,
@@ -3970,13 +4029,8 @@ def unit_report_export(overview: UnitOverview) -> None:
     period = report.period
     scope = "".join(char.lower() if char.isalnum() else "-" for char in report.scope_label)
     filename = f"blastbridge-unit-documentation-{scope}-{period.start}-{period.end}"
-    with st.container(key="unit-report-export", border=True):
-        ui.section_title("Export")
-        st.caption(
-            f"{report.scope_label} · {period.start:%d %b %Y} to {period.end:%d %b %Y} "
-            f"({period.months} months)"
-        )
-        with st.container(horizontal=True, horizontal_alignment="right"):
+    with st.container(key="unit-report-export"):
+        with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
             st.download_button(
                 "Download documentation report (PDF)",
                 render_unit_report_pdf(report),
@@ -3992,13 +4046,21 @@ def unit_report_export(overview: UnitOverview) -> None:
                 mime="application/json",
                 on_click="ignore",
             )
+        st.caption(
+            f"Documentation report · {report.scope_label} · {period.start:%d %b %Y} to "
+            f"{period.end:%d %b %Y} ({period.months} months)"
+        )
 
 
 def unit_intelligence() -> None:
     ui.page_layout("wide")
     with st.container(key="unit-intelligence"):
         ui.page_header("Unit Intelligence", f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
-        with st.container(key="unit-controls", horizontal=True, wrap=True, gap="medium"):
+        controls_column, export_column = st.columns([0.6, 0.4], vertical_alignment="bottom")
+        with (
+            controls_column,
+            st.container(key="unit-controls", horizontal=True, wrap=True, gap="medium"),
+        ):
             scope_value = st.segmented_control(
                 "Scope",
                 ("", *sections(CONN)),
@@ -4030,6 +4092,8 @@ def unit_intelligence() -> None:
         )
         units = sorted({PEOPLE[person_id].unit for person_id in overview.person_ids})
         scope_label = overview.scope_label if scope is not None else "All sections"
+        with export_column:
+            unit_report_export(overview)
         st.caption(" · ".join(part for part in (scope_label, ", ".join(units)) if part))
         unit_metrics(overview)
         with ui.layout_columns("unit", (0.58, 0.42)) as (activity, documentation):
@@ -4039,7 +4103,6 @@ def unit_intelligence() -> None:
                 unit_documentation(overview, assessments)
         with ui.surface("unit-personnel"):
             unit_personnel(overview)
-        unit_report_export(overview)
         with st.expander("About these figures"):
             for limitation in overview.limitations:
                 ui.compact_line(limitation)
@@ -4110,7 +4173,7 @@ def occupational_timeline(history: OccupationalHistory, provenance: Mapping[str,
             )
             .properties(height=max(140, weapon_rows * 54), background="#FFFFFF")
             .configure_view(stroke=None)
-            .configure_axis(labelColor="#66707A", domainColor="#D9DEE2", tickColor="#D9DEE2")
+            .configure_axis(labelColor="#3F4850", domainColor="#D9DEE2", tickColor="#D9DEE2")
         )
         st.altair_chart(
             chart,
@@ -4499,9 +4562,16 @@ def history() -> None:
         if st.button("Occupational history", key="person-occupational-history", type="primary"):
             open_occupational_history(person_id)
 
+    recorded = [entry for entry in entries if entry.event_date <= ANALYSIS_AS_OF]
+    occupational = (
+        f"{len(recorded)} approved {'record' if len(recorded) == 1 else 'records'} · "
+        f"last {max(entry.event_date for entry in recorded):%d %b %Y}"
+        if recorded
+        else "No approved records"
+    )
     ui.page_header(
         p.display_name,
-        f"{p.section} · {p.unit} · Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        f"{p.section} · {p.unit} · {occupational} · Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
         breadcrumb=(("People", back_to_people), (p.display_name, None)),
         actions=person_actions,
         avatar=p.display_name,
@@ -4527,10 +4597,12 @@ def history() -> None:
             unsafe_allow_html=True,
         )
     with ui.layout_columns("person", (0.62, 0.38)) as (calendar, context):
-        with calendar, ui.surface("person"):
-            selected = render_calendar(
-                "person", person_marks(entries, reports, ANALYSIS_AS_OF), person=True
-            )
+        with calendar:
+            with ui.surface("person"):
+                selected = render_calendar(
+                    "person", person_marks(entries, reports, ANALYSIS_AS_OF), person=True
+                )
+            ask_workspace(person_id)
         with context:
             with ui.surface("person-day"):
                 person_selected_day(selected, person_id, entries, reports)
@@ -4541,7 +4613,7 @@ def history() -> None:
             symptom_form(person_id)
     else:
         symptom_form(person_id)
-    ask_workspace(person_id)
+    ask_results(person_id)
     with st.expander("Why was this surfaced?"):
         for evidence in assessment.evidence_lines:
             st.write(evidence)
