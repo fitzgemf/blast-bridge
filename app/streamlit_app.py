@@ -318,7 +318,10 @@ def render_calendar(key: str, marks: dict[date, DayMarks], person: bool) -> date
                     month.year - (month.month == 1), (month.month - 2) % 12 + 1, 1
                 )
                 st.rerun()
-            title.markdown(f'<div class="bb-month">{month:%B %Y}</div>', unsafe_allow_html=True)
+            title.markdown(
+                f'<div class="bb-month">{month:%B}<span class="bb-year">{month:%Y}</span></div>',
+                unsafe_allow_html=True,
+            )
             if following.button("›", key=f"{key}-next", width="stretch"):
                 s[f"{key}_month"] = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
                 st.rerun()
@@ -327,7 +330,7 @@ def render_calendar(key: str, marks: dict[date, DayMarks], person: bool) -> date
             ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"),
             strict=True,
         ):
-            column.markdown(f'<div class="bb-weekday">{weekday[0]}</div>', unsafe_allow_html=True)
+            column.markdown(f'<div class="bb-weekday">{weekday}</div>', unsafe_allow_html=True)
         for week in month_weeks(month.year, month.month):
             for column, day in zip(st.columns(7), week, strict=True):
                 if day is None:
@@ -356,7 +359,7 @@ def render_calendar(key: str, marks: dict[date, DayMarks], person: bool) -> date
                         s[f"{key}_day_picked"] = True
                         st.rerun()
         st.caption(
-            ":violet[●] occupational record · "
+            "**Key** · :violet[●] occupational record · "
             + (":primary[●] symptom report · " if person else "")
             + ":red[●] urgent danger sign recorded"
         )
@@ -1428,7 +1431,7 @@ def home_selected_day(
             with st.container(key="selected-day-heading-org"):
                 heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
                 with heading_column:
-                    ui.section_title(f"{selected:%B} {selected.day}")
+                    ui.section_title(f"{selected:%A} {selected.day} {selected:%B}")
                 with log_column:
                     if can_record_on(selected, date.today()):
                         with st.container(key="log-action"):
@@ -1444,7 +1447,7 @@ def home_selected_day(
                 day_events = [event for event in approved if event.draft.event_date == selected]
                 urgent_day = marks.get(selected, DayMarks()).urgent
                 if not day_events and not urgent_day:
-                    st.caption("No records on this date.")
+                    st.caption("Nothing recorded on this day.")
                 for event in day_events:
                     d = event.draft
                     st.write(f"**{d.weapon_name}**")
@@ -1484,7 +1487,11 @@ def home_attention(assessments: dict[str, ReadinessAssessment]) -> None:
 
 def dashboard() -> None:
     ui.page_layout("wide")
-    ui.page_header("Home", f"{ANALYSIS_AS_OF:%d %b %Y} · Occupational brain-health readiness")
+    ui.page_header(
+        "Operations overview",
+        f"Occupational brain-health readiness · records through {ANALYSIS_AS_OF:%d %b %Y}",
+        eyebrow=" · ".join(sorted({person.unit for person in PEOPLE.values()})),
+    )
     approved = store.list_events(CONN, EventStatus.APPROVED, limit=-1)
     reports = store.list_symptom_reports(CONN)
     assessments = all_readiness(ANALYSIS_AS_OF)
@@ -3295,6 +3302,7 @@ def resolve_evidence() -> None:
     ui.page_header(
         "Resolve documentation gap",
         subtitle,
+        eyebrow="Evidence review",
         breadcrumb=(
             ((back, lambda: go_back_from_resolution(original_id)), (original_id, None))
             if original_id
@@ -3529,6 +3537,7 @@ def import_external_records() -> None:
         "Structured training records from another system become review drafts. "
         "Nothing is approved here.",
         breadcrumb=((back, lambda: st.switch_page(target)), ("Import", None)),
+        eyebrow="External records",
     )
     selection = state.get("external_import_input")
     preview = None
@@ -3552,7 +3561,7 @@ def import_external_records() -> None:
                     type=("csv",),
                     key="external-csv-file",
                     on_change=capture_import_file,
-                    # Matches the import limit so the widget label agrees; parse_import still checks.
+                    # Matches the import limit so the label agrees; parse_import still checks.
                     max_upload_size=max(1, round(MAX_BYTES / 1_000_000)),
                 )
                 if st.button("Use fictional sample file"):
@@ -3655,7 +3664,12 @@ def inbox() -> None:
         if st.button("Import external records", type="primary"):
             open_import()
 
-    ui.page_header("Review", "Saved items awaiting a decision", actions=review_actions)
+    ui.page_header(
+        "Review",
+        "Drafts and follow-up waiting on a human decision",
+        actions=review_actions,
+        eyebrow="Work queue",
+    )
     training, guidance = st.tabs(["Training drafts", "Follow-up"])
     with training:
         drafts = store.list_events(CONN, EventStatus.DRAFT, limit=-1)
@@ -3819,7 +3833,7 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
     ).encode(y=alt.YDatum(0))
     chart = (
         (bars + marker + empty_label)
-        .properties(height=300, background="#FFFFFF")
+        .properties(height=300, background="#FDFCF9")
         .configure_view(stroke=None)
         .configure_axis(
             labelColor="#3F4850",
@@ -4055,7 +4069,12 @@ def unit_report_export(overview: UnitOverview) -> None:
 def unit_intelligence() -> None:
     ui.page_layout("wide")
     with st.container(key="unit-intelligence"):
-        ui.page_header("Unit Intelligence", f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
+        ui.page_header(
+            "Unit Intelligence",
+            f"Recorded activity and documentation quality · analysis as of "
+            f"{ANALYSIS_AS_OF:%d %b %Y}",
+            eyebrow="Organizational record",
+        )
         controls_column, export_column = st.columns([0.6, 0.4], vertical_alignment="bottom")
         with (
             controls_column,
@@ -4171,7 +4190,7 @@ def occupational_timeline(history: OccupationalHistory, provenance: Mapping[str,
                     alt.Tooltip("provenance:N", title="Provenance"),
                 ],
             )
-            .properties(height=max(140, weapon_rows * 54), background="#FFFFFF")
+            .properties(height=max(140, weapon_rows * 54), background="#FDFCF9")
             .configure_view(stroke=None)
             .configure_axis(labelColor="#3F4850", domainColor="#D9DEE2", tickColor="#D9DEE2")
         )
@@ -4304,6 +4323,7 @@ def occupational_history() -> None:
         ui.page_header(
             "Occupational history",
             f"{person.display_name} · {person.section} · {person.unit}",
+            eyebrow="Longitudinal record",
             breadcrumb=(
                 origin,
                 (person.display_name, back_to_profile),
@@ -4411,7 +4431,7 @@ def person_selected_day(
             with st.container(key="selected-day-heading-person"):
                 heading_column, log_column = st.columns([4, 1.5], vertical_alignment="center")
                 with heading_column:
-                    ui.section_title(f"{selected:%B} {selected.day}")
+                    ui.section_title(f"{selected:%A} {selected.day} {selected:%B}")
                 with log_column:
                     if can_record_on(selected, date.today()):
                         if ui.action("+ Log symptom", "symptom-log", primary=True):
@@ -4422,7 +4442,7 @@ def person_selected_day(
             day_entries = [entry for entry in entries if entry.event_date == selected]
             day_reports = [report for report in reports if report.draft.report_date == selected]
             if not day_entries and not day_reports:
-                st.caption("No records on this date.")
+                st.caption("Nothing recorded on this day.")
             for entry in day_entries:
                 st.write(f"**{entry.weapon_name}** · {entry.position.label}")
                 st.caption(f"Physical events: {count_text(entry.physical_event_count)}")
@@ -4571,7 +4591,9 @@ def history() -> None:
     )
     ui.page_header(
         p.display_name,
-        f"{p.section} · {p.unit} · {occupational} · Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        f"{p.home_position.label} · {p.section} · {p.unit} · {occupational} · "
+        f"analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        eyebrow=f"Personnel record · {p.callsign}",
         breadcrumb=(("People", back_to_people), (p.display_name, None)),
         actions=person_actions,
         avatar=p.display_name,

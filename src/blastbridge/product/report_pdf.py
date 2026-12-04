@@ -138,7 +138,7 @@ class _Layout:
 
     def table_header(self) -> None:
         # Slate-tinted header row.
-        fill = f"q 0.925 0.937 0.945 rg {_LEFT} {self.y - 4} {_RIGHT - _LEFT} 14 re f Q\n"
+        fill = f"q 0.933 0.918 0.890 rg {_LEFT} {self.y - 4} {_RIGHT - _LEFT} 14 re f Q\n"
         self.add(fill.encode("ascii"))
         self._table_line(self.table_labels, bold=True)
         self.rule()

@@ -44,13 +44,13 @@ from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 CSS = """
 <style>
-:root {--bb-ink:#181C20; --bb-muted:#525C66; --bb-line:#D9DEE2; --bb-line-strong:#C5CBD0;
-  --bb-page:#F3F4F5; --bb-surface:#FFFFFF; --bb-subtle:#ECEFF1; --bb-shell:#20252B;
-  --bb-accent:#663845; --bb-accent-hover:#522D38; --bb-soft:#EFE8EA;
+:root {--bb-ink:#24272B; --bb-muted:#565C62; --bb-line:#DED9D0; --bb-line-strong:#C9C3B8;
+  --bb-page:#F3F1ED; --bb-surface:#FDFCF9; --bb-subtle:#EEEAE3; --bb-shell:#20252B;
+  --bb-accent:#663845; --bb-accent-hover:#522D38; --bb-soft:#F1E9EA;
   --bb-review:#52687A; --bb-followup:#94631E; --bb-urgent:#AA3939; --bb-approved:#426852;
-  --bb-font:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,
+  --bb-font:"Source Sans","Source Sans 3",system-ui,-apple-system,"Segoe UI",Helvetica,Arial,
     sans-serif;
-  --bb-mono:ui-monospace,SFMono-Regular,Consolas,monospace;}
+  --bb-mono:"Source Code Pro",ui-monospace,SFMono-Regular,Consolas,monospace;}
 /* Shell and typography. */
 [data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"] {margin-bottom:0!important;}
 [data-testid="stMarkdownContainer"] > :last-child,
@@ -828,6 +828,71 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-evidence-map {border:1px solid var(--bb-line); border-radius:6px;
   background:var(--bb-surface); padding:12px 16px; gap:6px;}
 .st-key-evidence-map [data-testid="stMermaidChart"] {background:var(--bb-surface);}
+/* Field-record identity: warm paper, ledger calendar, record typography. */
+html, body, [data-testid="stApp"] {font-size:15px; -webkit-font-smoothing:antialiased;}
+p, li, label, input, textarea, button {font-feature-settings:"tnum" 1, "lnum" 1;}
+.bb-id, code.bb-id {font-family:var(--bb-mono)!important; font-size:.86em; letter-spacing:-.01em;
+  color:var(--bb-ink); background:transparent; padding:0;}
+small.bb-id {color:var(--bb-muted);}
+.st-key-page-header h1 {font-size:30px!important; font-weight:700!important;
+  letter-spacing:-.02em;}
+.st-key-page-header {border-bottom:1px solid var(--bb-line); margin-bottom:12px;
+  padding-bottom:14px!important;}
+.bb-eyebrow {font-size:11px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--bb-accent); margin:0 0 2px;}
+.bb-section-title {font-size:15px!important; font-weight:700!important; letter-spacing:.005em;}
+/* Paper surfaces: square-ish corners, warm hairline, a faint lift instead of a shadow card. */
+.st-key-proposed-draft, .st-key-decision-summary, .st-key-approval-summary,
+[class*="st-key-surface-"], .st-key-ai-workspace, [class*="st-key-ask-workspace-"],
+[class*="st-key-ask-results-"], .st-key-review-queue, .st-key-evidence-map,
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] {
+  border-radius:4px!important; box-shadow:0 1px 0 rgba(36,39,43,.05);}
+[class*="st-key-surface-"] :is(h2.bb-section-title) {padding-bottom:6px!important;}
+.st-key-surface-org-day, .st-key-surface-person-day {border-top:3px solid var(--bb-accent);}
+/* Metric tiles: label, a confident figure, one line of context. */
+.st-key-unit-intelligence .bb-history-value {font-size:28px; font-weight:650;
+  letter-spacing:-.02em; line-height:1.15;}
+.bb-label {letter-spacing:.06em;}
+/* Ledger calendar: a dated grid with hairline rows, numbers set like a paper diary. */
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stHorizontalBlock"] {gap:0!important;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] {
+  border-top:1px solid var(--bb-line); padding:3px;}
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stColumn"]:not(:last-child)
+  [class*="st-key-day-"] {border-right:1px solid var(--bb-subtle);}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button {
+  width:100%!important; height:46px; min-height:46px; border-radius:3px;
+  align-items:flex-start; justify-content:flex-start; padding:4px 7px;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button > div {
+  justify-content:flex-start; width:100%;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p {
+  text-align:left; font-size:14px; font-weight:500; padding-top:0; height:auto;
+  line-height:1.25;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p::after {display:none;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p span {
+  font-size:11px; letter-spacing:2px;}
+:is(.st-key-cal-org,.st-key-cal-person) button[kind="primary"] {
+  background:var(--bb-accent)!important;}
+:is(.st-key-cal-org,.st-key-cal-person) button[kind="primary"]:hover {
+  background:var(--bb-accent-hover)!important;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"][class*="-today"]
+  button:not([kind="primary"]) {outline:0; box-shadow:inset 0 0 0 1px var(--bb-accent);}
+:is(.st-key-cal-org,.st-key-cal-person) button:focus-visible {
+  outline:2px solid var(--bb-accent)!important; outline-offset:1px;}
+.bb-weekday {font-size:11px; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
+  text-align:left; padding:0 10px 6px; color:var(--bb-muted);}
+.bb-month {font-size:20px; font-weight:700; letter-spacing:-.01em;}
+.bb-month .bb-year {font-family:var(--bb-mono); font-size:15px; font-weight:500;
+  color:var(--bb-muted); margin-left:6px;}
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stCaptionContainer"] {
+  border-top:1px solid var(--bb-line); padding-top:8px;}
+/* Focus is always visible for keyboard users. */
+button:focus-visible, a:focus-visible, [role="tab"]:focus-visible {
+  outline:2px solid var(--bb-accent)!important; outline-offset:2px;}
+/* Review queue and record history read as a register. */
+.st-key-review-queue .bb-queue-header, .st-key-unit-roster .bb-unit-table-header {
+  background:var(--bb-subtle);}
+.bb-version .bb-version-title {font-size:14px;}
+[data-testid="stMermaidChart"] img {filter:none;}
 </style>
 """
 
@@ -861,6 +926,7 @@ def page_header(
     breadcrumb: Sequence[tuple[str, Callable[[], None] | StreamlitPage | None]] = (),
     actions: Callable[[], None] | None = None,
     avatar: str | None = None,
+    eyebrow: str | None = None,
 ) -> None:
     with st.container(key="page-header"):
         if breadcrumb:
@@ -890,6 +956,11 @@ def page_header(
                 if avatar:
                     profile(avatar)
                 with st.container(width="content"):
+                    if eyebrow:
+                        st.markdown(
+                            f'<div class="bb-eyebrow">{escape(eyebrow)}</div>',
+                            unsafe_allow_html=True,
+                        )
                     st.markdown(f"<h1>{escape(title)}</h1>", unsafe_allow_html=True)
                     if subtitle:
                         compact_line(subtitle, muted=True)
@@ -1396,7 +1467,7 @@ def review_queue_cells_html(
         '<div class="bb-queue-cells bb-queue-data">'
         f'<span class="bb-queue-date">{event_date:%d %b %Y}</span>'
         f'<span class="bb-queue-record"><strong>{escape(one_line(record))}</strong>'
-        f"<small>{escape(one_line(record_id))}</small></span>"
+        f'<small class="bb-id">{escape(one_line(record_id))}</small></span>'
         f"<span>{escape(one_line(crew))}</span>"
         f'<span class="bb-queue-source">{escape(one_line(source))}</span>'
         f"<span>{status_tag(status, 'review')}</span></div>"
@@ -1647,9 +1718,17 @@ def markdown_text(value: str) -> str:
     return re.sub(r"(?i)\bwww\.", lambda match: match.group()[:3] + "\\.", value)
 
 
+_RECORD_ID = re.compile(r"\b(?:EVT|RANGE|SYM)-[A-Z0-9][A-Z0-9-]*\b")
+
+
+def mono_ids(text: str) -> str:
+    """Escape text, then set record identifiers in the monospaced record face."""
+    return _RECORD_ID.sub(lambda match: f'<span class="bb-id">{match.group()}</span>', escape(text))
+
+
 def compact_line(text: str, *, muted: bool = False) -> None:
     style = "bb-compact muted" if muted else "bb-compact"
-    st.markdown(f'<div class="{style}">{escape(one_line(text))}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="{style}">{mono_ids(one_line(text))}</div>', unsafe_allow_html=True)
 
 
 def analyst_activity(lines: list[str]) -> None:
