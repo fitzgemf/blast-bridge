@@ -54,6 +54,10 @@ All people and records in this prototype are fictional.
 | --- | --- |
 | ![Unit Intelligence](docs/screenshots/unit-intelligence.png) | ![Occupational History](docs/screenshots/occupational-history.png) |
 
+| Resolve with supplemental evidence | External import | Record history |
+| --- | --- | --- |
+| ![Resolve](docs/screenshots/evidence-resolution.png) | ![External import](docs/screenshots/external-import.png) | ![Record history](docs/screenshots/record-history.png) |
+
 | Review brief | Evidence map | Person follow-up |
 | --- | --- | --- |
 | ![Review brief](docs/screenshots/review-brief.png) | ![Evidence map](docs/screenshots/evidence-map.png) | ![Person follow-up](docs/screenshots/person-followup.png) |
