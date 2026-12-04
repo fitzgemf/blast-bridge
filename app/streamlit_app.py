@@ -1273,62 +1273,67 @@ def analyst_result(run: AnalystRun, scope: str, person_id: str | None) -> None:
     st.session_state.setdefault("evidence_comparisons", {}).update(
         {comparison.key: comparison for comparison in run.comparisons}
     )
-    ui.compact_line(response.answer_summary)
-    if run.fallback:
-        st.caption("Generated wording was withheld; showing grounded facts from BlastBridge tools.")
-    if response.clarification:
-        st.info(ui.markdown_text(response.clarification))
-    brief_view = bool(
-        response.intent == "GENERATE_BRIEF" and response.brief and response.brief.sections
-    )
-    if brief_view:
-        review_brief(run, scope)
-    for title, section in uncovered_summaries(response, brief_view):
-        analyst_section(title, section, run)
-    if not brief_view:
-        if response.brief:
-            with st.expander("Readiness brief"):
-                for section in response.brief.sections:
-                    analyst_section(section.heading.capitalize(), section, run)
-    if response.recommendations:
-        st.write("**Take action**")
-        for i, recommendation in enumerate(response.recommendations):
-            action = recommendation_action(recommendation, run)
-            if run.created_draft is not None:
-                st.session_state["ask_proposed_result"] = run.created_draft.intake_result
-                st.session_state["ask_proposed_key"] = run.created_draft.action_key
-            if (
-                ui.analyst_recommendation(
-                    recommendation.title,
-                    recommendation.rationale,
-                    medical=recommendation.authority == "DETERMINISTIC_GUIDANCE_RELAY",
-                    key=f"{scope}-{i}",
-                    action_label=ACTION_LABELS.get(action.kind) if action else None,
+    with ui.layout_columns(f"ask-{scope}", (0.58, 0.42)) as (answer, evidence):
+        with answer, st.container(key=f"ask-answer-{scope}"):
+            ui.compact_line(response.answer_summary)
+            if run.fallback:
+                st.caption(
+                    "Generated wording was withheld; showing grounded facts from BlastBridge tools."
                 )
-                and action is not None
-            ):
-                perform_ui_action(action, run.symptom_proposal)
-    action = navigation_action(run)
-    if action is not None:
-        if run.symptom_proposal is not None:
-            analyst_symptom_proposal(run.symptom_proposal, action, scope)
-        else:
-            label_text = {
-                "OPEN_REVIEW": "Open Review",
-                "OPEN_FOLLOWUP": "Open Follow-up",
-                "OPEN_SYMPTOM_FORM": "Log symptom report",
-                "OPEN_PERSON": (
-                    f"Open {PEOPLE[action.person_id].display_name.split()[0]}"
-                    if action.person_id in PEOPLE
-                    else "Open person"
-                ),
-            }[action.kind]
-            if st.button(label_text, key=f"ask-navigation-{scope}", type="primary"):
-                perform_ui_action(action, None)
-    for limitation in response.limitations:
-        st.caption(ui.markdown_text(limitation))
-    analyst_evidence_panels(run, scope)
-    analyst_draft(run, scope)
+            if response.clarification:
+                st.info(ui.markdown_text(response.clarification))
+            brief_view = bool(
+                response.intent == "GENERATE_BRIEF" and response.brief and response.brief.sections
+            )
+            if brief_view:
+                review_brief(run, scope)
+            for title, section in uncovered_summaries(response, brief_view):
+                analyst_section(title, section, run)
+            if not brief_view:
+                if response.brief:
+                    with st.expander("Readiness brief"):
+                        for section in response.brief.sections:
+                            analyst_section(section.heading.capitalize(), section, run)
+            if response.recommendations:
+                st.write("**Take action**")
+                for i, recommendation in enumerate(response.recommendations):
+                    action = recommendation_action(recommendation, run)
+                    if run.created_draft is not None:
+                        st.session_state["ask_proposed_result"] = run.created_draft.intake_result
+                        st.session_state["ask_proposed_key"] = run.created_draft.action_key
+                    if (
+                        ui.analyst_recommendation(
+                            recommendation.title,
+                            recommendation.rationale,
+                            medical=recommendation.authority == "DETERMINISTIC_GUIDANCE_RELAY",
+                            key=f"{scope}-{i}",
+                            action_label=ACTION_LABELS.get(action.kind) if action else None,
+                        )
+                        and action is not None
+                    ):
+                        perform_ui_action(action, run.symptom_proposal)
+            action = navigation_action(run)
+            if action is not None:
+                if run.symptom_proposal is not None:
+                    analyst_symptom_proposal(run.symptom_proposal, action, scope)
+                else:
+                    label_text = {
+                        "OPEN_REVIEW": "Open Review",
+                        "OPEN_FOLLOWUP": "Open Follow-up",
+                        "OPEN_SYMPTOM_FORM": "Log symptom report",
+                        "OPEN_PERSON": (
+                            f"Open {PEOPLE[action.person_id].display_name.split()[0]}"
+                            if action.person_id in PEOPLE
+                            else "Open person"
+                        ),
+                    }[action.kind]
+                    if st.button(label_text, key=f"ask-navigation-{scope}", type="primary"):
+                        perform_ui_action(action, None)
+            for limitation in response.limitations:
+                st.caption(ui.markdown_text(limitation))
+            analyst_draft(run, scope)
+        with evidence, st.container(key=f"ask-evidence-{scope}"):
+            analyst_evidence_panels(run, scope)
 
 
 def use_demo_date() -> None:
