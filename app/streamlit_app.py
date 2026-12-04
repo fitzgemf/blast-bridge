@@ -3552,6 +3552,8 @@ def import_external_records() -> None:
                     type=("csv",),
                     key="external-csv-file",
                     on_change=capture_import_file,
+                    # Matches the import limit so the widget label agrees; parse_import still checks.
+                    max_upload_size=max(1, round(MAX_BYTES / 1_000_000)),
                 )
                 if st.button("Use fictional sample file"):
                     sample = ROOT / "docs/demo/sample-external-training-records.csv"
@@ -3817,7 +3819,7 @@ def unit_activity(activity: Sequence[MonthActivity]) -> None:
     ).encode(y=alt.YDatum(0))
     chart = (
         (bars + marker + empty_label)
-        .properties(height=250, background="#FFFFFF")
+        .properties(height=300, background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(
             labelColor="#3F4850",
@@ -3957,10 +3959,8 @@ def unit_documentation(
                 continue
             key = f"unit-finding-{finding.code}"
             expanded = st.session_state.get(key, False)
-            details, action = st.columns([2.7, 1.3], vertical_alignment="center")
-            with details:
-                st.markdown(summary, unsafe_allow_html=True)
-            with action, st.container(horizontal=True, horizontal_alignment="right"):
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                st.markdown(summary, unsafe_allow_html=True, width="stretch")
                 st.button(
                     "Hide details" if expanded else title,
                     key=f"unit-toggle-{finding.code}",

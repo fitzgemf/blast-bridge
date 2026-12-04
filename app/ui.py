@@ -71,7 +71,7 @@ h2 {font-size:22px!important; font-weight:650!important; letter-spacing:-.01em;}
 h3 {font-size:20px!important; font-weight:650!important; letter-spacing:-.005em;
   padding:4px 0!important; line-height:1.3!important;}
 p {font-size:15px; font-weight:400; line-height:1.5;}
-[data-testid="stCaptionContainer"] {color:var(--bb-muted); font-size:13px;}
+[data-testid="stCaptionContainer"] {color:var(--bb-muted); font-size:13px; opacity:1;}
 [data-testid="stVerticalBlock"] {gap:8px;}
 [data-testid="stCaptionContainer"] p {
   color:var(--bb-muted)!important; font-size:13px; line-height:1.45; margin-bottom:8px;}
@@ -792,6 +792,9 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-intelligence .bb-unit-finding-detail {line-height:1.35;}
 .st-key-unit-intelligence [class*="st-key-unit-documentation-"] {padding:6px 12px;}
 .st-key-unit-report-export {gap:2px;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] button p {
+  font-size:12px!important; font-weight:600;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] :is(.bb-unit-view,button) {padding:0;}
 .st-key-unit-report-export [data-testid="stCaptionContainer"] p {
   text-align:right; font-size:12px; margin:0;}
 .st-key-review-queue {gap:0!important; background:var(--bb-surface);
@@ -816,7 +819,8 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-review-queue [class*="st-key-review-queue-row-"] [data-testid="stButton"] {
   display:flex; justify-content:flex-end;}
 .st-key-review-queue button[kind="tertiary"] {color:var(--bb-accent); font-weight:600;}
-.st-key-review-queue button[kind="tertiary"] p {font-size:13px; white-space:nowrap;}
+.st-key-review-queue button[kind="tertiary"] p {
+  font-size:13px; white-space:nowrap; color:var(--bb-accent); font-weight:600;}
 @media (max-width:900px) {
   .bb-queue-cells {grid-template-columns:88px minmax(0,1fr) minmax(0,1fr);}
   .bb-queue-cells > :nth-child(3), .bb-queue-cells > :nth-child(4) {display:none;}
@@ -836,7 +840,8 @@ def page_layout(mode: Literal["wide", "focused"]) -> None:
     """Set the page's readable width while preserving the common shell and gutters."""
     width = {"wide": 1360, "focused": 960}[mode]
     nav = (
-        ".st-key-app-nav{width:min(1312px,calc(100vw - 64px));left:50%;transform:translateX(-50%)}"
+        ".st-key-app-nav{width:min(1312px,calc(100vw - 64px))!important;"
+        "max-width:none!important;left:50%;transform:translateX(-50%)}"
         if mode == "focused"
         else ""
     )
