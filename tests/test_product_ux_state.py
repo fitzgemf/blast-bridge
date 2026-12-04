@@ -101,6 +101,11 @@ def test_review_display_labels_and_offending_import_value(ui):
     )
 
 
+def test_untrusted_import_label_is_literal_markdown(ui):
+    escaped = ui.markdown_text("[x](http://e)")
+    assert escaped == r"\[x\](http\://e)"
+
+
 def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
     displayed = []
     monkeypatch.setattr(ui.st, "container", lambda **_: nullcontext())
@@ -278,7 +283,7 @@ def test_review_badge_counts_only_pending_training_drafts(tmp_path, ui):
         assert len(store.list_events(conn, EventStatus.REJECTED, limit=-1)) == 1
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review 1"
-        assert store.approve_event(conn, event_ids[2], 1, confirmed_separate_event=True)
+        assert store.approve_event(conn, event_ids[2], 1, acknowledged_duplicates=(event_ids[0],))
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review"
     finally:

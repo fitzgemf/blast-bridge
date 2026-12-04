@@ -135,7 +135,7 @@ def test_correction_guards_and_rejection(conn, imported):
         store.save_correction_draft(conn, **args, supplement_revision=1, draft=draft)
     assert error.value.existing_id == correction
     with pytest.raises(store.StoreError, match=f"decide correction {correction} first"):
-        store.approve_event(conn, supplement_id, 1, confirmed_separate_event=True)
+        store.approve_event(conn, supplement_id, 1, acknowledged_duplicates=(ORIGINAL,))
     with pytest.raises(store.StoreError, match=f"decide correction {correction} first"):
         store.reject_event(conn, supplement_id, 1)
     with pytest.raises(store.StoreError, match="changed"):
@@ -153,7 +153,15 @@ def test_duplicate_requires_explicit_confirmation(conn, imported):
         store.approve_event(conn, supplement, 1)
     assert error.value.event_ids == (ORIGINAL,)
     assert store.get_event(conn, supplement).status is EventStatus.DRAFT
-    assert store.approve_event(conn, supplement, 1, confirmed_separate_event=True)
+    draft = store.get_event(conn, ORIGINAL).draft
+    additional = store.save_draft(conn, draft)
+    assert store.approve_event(conn, additional, 1, acknowledged_duplicates=(ORIGINAL,))
+    with pytest.raises(store.PossibleDuplicateOfApproved) as refreshed:
+        store.approve_event(conn, supplement, 1, acknowledged_duplicates=(ORIGINAL,))
+    assert set(refreshed.value.event_ids) == {ORIGINAL, additional}
+    assert store.get_event(conn, supplement).status is EventStatus.DRAFT
+    acknowledged = refreshed.value.event_ids
+    assert store.approve_event(conn, supplement, 1, acknowledged_duplicates=acknowledged)
 
 
 def test_v4_upgrade_preserves_records_and_exposures(conn):

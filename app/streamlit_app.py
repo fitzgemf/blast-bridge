@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime
 from enum import StrEnum
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 from typing import Literal, NoReturn
@@ -760,6 +761,7 @@ def analyst_section(title: str, section: EvidenceSection, run: AnalystRun) -> No
 
 
 def open_proposed_draft(result: IntakeResult, action_key: str | None) -> None:
+    st.session_state.pop("manual_supplement_for", None)
     saved = st.session_state.get("saved_proposals", {}).get(action_key)
     if saved is not None:
         open_review(saved)
@@ -2070,6 +2072,7 @@ def new_event() -> None:
 
     left, right, _ = st.columns([1, 1, 4])
     if right.button("Cancel"):
+        st.session_state.pop("manual_supplement_for", None)
         st.session_state["editing_event_id"] = None
         st.session_state.pop("ai_pending", None)
         st.session_state.pop("f_ai_pending", None)
@@ -2230,15 +2233,26 @@ def status_pill(status: EventStatus) -> str:
     }[status]
 
 
-def decide(action: str, event: TrainingEvent, *, confirmed_separate: bool = False) -> None:
+def duplicate_checkbox_key(event: TrainingEvent, event_ids: tuple[str, ...]) -> str:
+    fingerprint = sha256(repr(tuple(sorted(event_ids))).encode()).hexdigest()[:12]
+    return f"separate-{event.event_id}-{event.revision}-{fingerprint}"
+
+
+def decide(
+    action: str, event: TrainingEvent, *, acknowledged_duplicates: tuple[str, ...] = ()
+) -> None:
     try:
         if action == "approve":
             store.approve_event(
-                CONN, event.event_id, event.revision, confirmed_separate_event=confirmed_separate
+                CONN,
+                event.event_id,
+                event.revision,
+                acknowledged_duplicates=acknowledged_duplicates,
             )
         else:
             store.reject_event(CONN, event.event_id, event.revision)
     except store.PossibleDuplicateOfApproved as exc:
+        st.session_state.pop(duplicate_checkbox_key(event, exc.event_ids), None)
         st.session_state["duplicate_review"] = (event.event_id, event.revision, exc.event_ids)
         st.session_state["review_event_id"] = event.event_id
         st.session_state["review_notice"] = str(exc)
@@ -2252,13 +2266,14 @@ def decide(action: str, event: TrainingEvent, *, confirmed_separate: bool = Fals
     st.rerun()
 
 
-def review_duplicate_options(event: TrainingEvent) -> tuple[bool, bool]:
+def review_duplicate_options(event: TrainingEvent) -> tuple[bool, tuple[str, ...]]:
     match = st.session_state.get("duplicate_review")
     if not match or match[:2] != (event.event_id, event.revision):
-        return False, False
+        return False, ()
+    event_ids = tuple(match[2])
     with st.container(key="review-duplicate-options", border=True):
         st.subheader("Possible duplicate of an approved record")
-        for original_id in match[2]:
+        for original_id in event_ids:
             try:
                 original = store.get_event(CONN, original_id)
             except store.StoreError:
@@ -2271,9 +2286,9 @@ def review_duplicate_options(event: TrainingEvent) -> tuple[bool, bool]:
             if st.button("Use as supplemental evidence", key=f"duplicate-use-{original_id}"):
                 open_resolution(original_id, origin="record", supplement_id=event.event_id)
         confirmed = st.checkbox(
-            "This is a separate training event", key=f"separate-{event.event_id}-{event.revision}"
+            "This is a separate training event", key=duplicate_checkbox_key(event, event_ids)
         )
-    return True, confirmed
+    return True, event_ids if confirmed else ()
 
 
 def render_record_history(event: TrainingEvent) -> None:
@@ -2350,7 +2365,7 @@ def render_correction_review(event: TrainingEvent) -> None:
 
 def training_crew_rows(draft: TrainingEventDraft) -> None:
     for crew in draft.crews:
-        st.write(f"**{crew.crew_name}**")
+        st.write(f"**{ui.markdown_text(ui.one_line(crew.crew_name))}**")
         for member in crew.members:
             st.write(f"{member.position.label} · {PEOPLE[member.person_id].display_name}")
         associations = (
@@ -2413,7 +2428,8 @@ def show_decision(event_id: str) -> None:
         elif missing or related_supplements(event.event_id, evidence_sources()):
             if st.button("Resolve with supplemental evidence", type="primary"):
                 open_resolution(event.event_id, origin="record")
-        st.write(f"{label(d.training_context)} · {d.location_unit or 'Location not recorded'}")
+        location = d.location_unit or "Location not recorded"
+        ui.compact_line(f"{label(d.training_context)} · {location}")
         training_crew_rows(d)
         members = [m for crew in d.crews for m in crew.members]
         for start in range(0, len(members), 4):
@@ -2428,7 +2444,7 @@ def review() -> None:
     header("Training record", "Nothing enters personnel history until you approve it.")
     notice = st.session_state.pop("review_notice", None)
     if notice:
-        st.warning(notice)
+        st.warning(ui.markdown_text(ui.one_line(notice)))
     decided = st.session_state.get("last_decided")
     if decided:
         show_decision(decided)
@@ -2495,7 +2511,7 @@ def review() -> None:
     if event.external_ref is not None:
         ui.compact_line(ui.import_reference_text(event.external_ref), muted=True)
     render_correction_review(event)
-    duplicate_blocked, confirmed_separate = review_duplicate_options(event)
+    duplicate_blocked, acknowledged_duplicates = review_duplicate_options(event)
 
     known_links = sum(
         c.physical_event_count * len(c.members)
@@ -2548,9 +2564,9 @@ def review() -> None:
         approval_label,
         type="primary",
         key=f"approve-{key}",
-        disabled=duplicate_blocked and not confirmed_separate,
+        disabled=duplicate_blocked and not acknowledged_duplicates,
     ):
-        decide("approve", event, confirmed_separate=confirmed_separate)
+        decide("approve", event, acknowledged_duplicates=acknowledged_duplicates)
     if b.button("Edit", key=f"edit-{key}"):
         open_form(event)
     with c.container(key=f"reject-action-{key}"):
@@ -2999,10 +3015,10 @@ def render_correction_comparison(
                         for option in item.options
                     }
                     st.radio(
-                        f"Choose {evidence_field_label(item.field, item.label)}",
+                        "Choose " + ui.markdown_text(evidence_field_label(item.field, item.label)),
                         tuple(options),
                         index=None,
-                        format_func=options.__getitem__,
+                        format_func=lambda choice, labels=options: ui.markdown_text(labels[choice]),
                         key=correction_choice_key(original, supplement, item.field),
                         horizontal=True,
                     )
@@ -3017,8 +3033,15 @@ def render_correction_comparison(
     if reason:
         st.warning(reason)
     st.caption("Creates a draft only. The approved record is unchanged until a reviewer approves.")
+    correction_key = (
+        f"create-correction-{original.event_id}-{original.revision}-"
+        f"{supplement.event_id}-{supplement.revision}"
+    )
     if st.button(
-        "Create correction draft", type="primary", disabled=reason is not None or draft is None
+        "Create correction draft",
+        key=correction_key,
+        type="primary",
+        disabled=reason is not None or draft is None,
     ):
         if reason is not None or draft is None:
             return
@@ -3031,7 +3054,7 @@ def render_correction_comparison(
                 draft=draft,
             )
         except (store.StoreError, sqlite3.Error) as exc:
-            st.error(str(exc))
+            st.error(ui.markdown_text(ui.one_line(exc)))
         else:
             open_review(event_id)
 
@@ -3071,7 +3094,7 @@ def resolve_evidence() -> None:
             )
             missing = ui.missing_training_information(data)
             if missing:
-                st.caption(f"Missing information · {', '.join(missing)}")
+                ui.compact_line(f"Missing information · {', '.join(missing)}", muted=True)
         if original.status is not EventStatus.APPROVED:
             st.warning("The original record is no longer approved.")
             if st.button("Open record"):
@@ -3147,7 +3170,7 @@ def render_import_record(record: ImportRecord, values: Mapping[int, Mapping[str,
             crews = ", ".join(crew.crew_name for crew in data.crews)
             ui.compact_line(f"{data.event_date:%d %b %Y} · {data.weapon_name} · {crews}")
         if record.unknown_fields:
-            st.caption(f"Unknown · {', '.join(record.unknown_fields)}")
+            ui.compact_line(f"Unknown · {', '.join(record.unknown_fields)}", muted=True)
         for item in record.findings:
             ui.compact_line(ui.import_finding_text(item, values))
         for event_id, status, _ in record.related:
@@ -3165,7 +3188,7 @@ def render_import_results(
         record = by_key[external_key]
         with st.container(border=True):
             if outcome == "failed":
-                st.error(f"{record.external_record_id} · {detail}")
+                st.error(ui.markdown_text(ui.one_line(f"{record.external_record_id} · {detail}")))
                 continue
             event_id = detail
             status = "Created draft" if outcome == "created" else "Already imported"
@@ -4250,6 +4273,8 @@ try:
     page = st.navigation(list(PAGES.values()), position="hidden")
     current_page = next(key for key, target in PAGES.items() if target.url_path == page.url_path)
     previous_page = st.session_state.get("previous_page")
+    if current_page == "new" and previous_page not in ("new", "resolve"):
+        st.session_state.pop("manual_supplement_for", None)
     if current_page == "new" and previous_page != "new":
         for session_key in (
             "event_decision",

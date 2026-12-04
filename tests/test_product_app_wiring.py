@@ -269,6 +269,40 @@ def test_duplicate_requires_review_checkbox(tmp_path, monkeypatch):
         widget for widget in at.checkbox if widget.label == "This is a separate training event"
     ).check().run()
     assert not _button(at, "Approve").proto.disabled
+    with closing(store.connect(db_path)) as conn:
+        original = store.get_event(conn, "EVT-DEMO-03")
+        additional = store.save_draft(conn, original.draft)
+        acknowledged = (original.event_id,)
+        assert store.approve_event(conn, additional, 1, acknowledged_duplicates=acknowledged)
+    _button(at, "Approve").click().run()
+    assert not at.exception
+    assert _button(at, "Approve").proto.disabled
+    refreshed = next(
+        widget for widget in at.checkbox if widget.label == "This is a separate training event"
+    )
+    assert not refreshed.value
+    assert additional in at.session_state["duplicate_review"][2]
+    refreshed.check().run()
     _button(at, "Approve").click().run()
     with closing(store.connect(db_path)) as conn:
         assert store.get_event(conn, event_id).status is EventStatus.APPROVED
+
+
+def test_unrelated_entry_and_cancel_clear_manual_supplement_context():
+    tree = ast.parse((ROOT / "app/streamlit_app.py").read_text(encoding="utf-8"))
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    clearing = "st.session_state.pop('manual_supplement_for', None)"
+    assert ast.unparse(functions["open_proposed_draft"].body[0]) == clearing
+    cancel = next(
+        node
+        for node in ast.walk(functions["new_event"])
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "right.button('Cancel')"
+    )
+    assert clearing in ast.unparse(cancel)
+    entry_condition = "current_page == 'new' and previous_page not in ('new', 'resolve')"
+    navigation = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == entry_condition
+    )
+    assert clearing in ast.unparse(navigation)

@@ -429,9 +429,11 @@ def test_followup_rule():
 
 def test_launch_count_does_not_change_followup(conn):
     results = []
+    approved_ids = []
     for count in (1, 999, None):
         event_id = store.save_draft(conn, draft(count))
-        store.approve_event(conn, event_id, 1, confirmed_separate_event=True)
+        store.approve_event(conn, event_id, 1, acknowledged_duplicates=approved_ids)
+        approved_ids.append(event_id)
         report = report_draft(event_id)
         results.append(evaluate(report))
         store.confirm_symptom_report(conn, report)

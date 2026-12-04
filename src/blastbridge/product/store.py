@@ -6,7 +6,7 @@ participant_exposures; those rows never copy or multiply the count. Drafts never
 
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -500,7 +500,7 @@ def seed_demo_events(
                     "SELECT status, revision FROM training_events WHERE event_id = ?", (event_id,)
                 ).fetchone()
         if row is not None and row["status"] == EventStatus.DRAFT:
-            approve_event(conn, event_id, row["revision"], confirmed_separate_event=True)
+            approve_event(conn, event_id, row["revision"])
     return added
 
 
@@ -590,7 +590,7 @@ def approve_event(
     event_id: str,
     revision: int,
     *,
-    confirmed_separate_event: bool = False,
+    acknowledged_duplicates: Collection[str] = (),
 ) -> bool:
     """Approve exactly the reviewed revision of a draft, atomically.
 
@@ -625,18 +625,17 @@ def approve_event(
                     raise StoreError("a source of this reconstruction is already approved")
                 if source is not None and source["status"] == EventStatus.SUPERSEDED:
                     raise StoreError("a source of this reconstruction was superseded")
-        if not confirmed_separate_event:
-            approved = list_events(conn, EventStatus.APPROVED, limit=-1)
-            candidates = possible_shared_events([event, *approved])
-            duplicate_ids = {
-                source_id
-                for candidate in candidates
-                if event_id in candidate.source_ids
-                for source_id in candidate.source_ids
-                if source_id != event_id
-            }
-            if duplicate_ids:
-                raise PossibleDuplicateOfApproved(sorted(duplicate_ids))
+        approved = list_events(conn, EventStatus.APPROVED, limit=-1)
+        candidates = possible_shared_events([event, *approved])
+        duplicate_ids = {
+            source_id
+            for candidate in candidates
+            if event_id in candidate.source_ids
+            for source_id in candidate.source_ids
+            if source_id != event_id
+        }
+        if not duplicate_ids.issubset(acknowledged_duplicates):
+            raise PossibleDuplicateOfApproved(sorted(duplicate_ids))
         if supplement_id is not None:
             conn.execute(
                 "UPDATE training_events SET status = 'superseded', superseded_by = ? "
