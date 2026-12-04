@@ -2,15 +2,17 @@
 
 import os
 import sqlite3
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime
 from enum import StrEnum
 from html import escape
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 from uuid import uuid4
 
+import altair as alt
 import streamlit as st
 import ui
 from pydantic import ValidationError
@@ -61,6 +63,8 @@ from blastbridge.product.calendar_view import (
 )
 from blastbridge.product.evidence import (
     Comparison,
+    EvidenceReconstructionProposal,
+    SharedEventCandidate,
     can_create_draft,
     compare_sources,
     creation_block_reason,
@@ -100,6 +104,12 @@ from blastbridge.product.models import (
     TrainingEventDraft,
     provenance_text,
 )
+from blastbridge.product.occupational_history import (
+    OccupationalHistory,
+    build_person_history,
+    history_json,
+    trailing_period,
+)
 from blastbridge.product.patterns import (
     CONTEXT_NOTE,
     DIFFERING_HEADING,
@@ -121,6 +131,7 @@ from blastbridge.product.readiness import (
     ReadinessStatus,
     assess_readiness,
 )
+from blastbridge.product.report_pdf import render_history_pdf
 from blastbridge.product.review_flow import (
     APPROVED_STATUS,
     DRAFT_STATUS,
@@ -137,6 +148,14 @@ from blastbridge.product.symptoms import (
     SymptomReportDraft,
     SymptomSource,
     TemporalRelationship,
+)
+from blastbridge.product.unit_overview import (
+    Finding,
+    MonthActivity,
+    PersonnelRow,
+    UnitOverview,
+    build_unit_overview,
+    sections,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -473,6 +492,14 @@ def open_history(person_id: str) -> None:
     st.session_state["person_day_picked"] = False
     st.session_state["person_month"] = ANALYSIS_AS_OF.replace(day=1)
     st.switch_page(PAGES["person"])
+
+
+def open_occupational_history(
+    person_id: str, *, origin: Literal["unit", "person"] = "person"
+) -> None:
+    st.session_state["occupational_person_id"] = person_id
+    st.session_state["occupational_origin"] = origin
+    st.switch_page(PAGES["occupational"])
 
 
 # ---- pages --------------------------------------------------------------------------------------
@@ -830,6 +857,33 @@ def evidence_field_label(field: str, label_text: str) -> str:
     return "Participant crew / position" if field.startswith("member:") else label_text
 
 
+def render_source_comparison(
+    comparison: Comparison,
+    candidate: SharedEventCandidate | None,
+    proposal: EvidenceReconstructionProposal | None,
+    names: Mapping[str, str],
+    weapon_names: Mapping[str, str],
+) -> None:
+    st.subheader("Evidence map")
+    st.mermaid_chart(
+        evidence_map(comparison, proposal, candidate, names),
+        alt="Source records, shared participants and evidence leading to human review.",
+    )
+    st.dataframe(
+        [
+            {
+                "Field": evidence_field_label(row.field, row.label),
+                "Range record A": ui.evidence_display(row.field, row.value_a, weapon_names),
+                "Range record B": ui.evidence_display(row.field, row.value_b, weapon_names),
+                "State": row.state.replace("_", " ").capitalize(),
+            }
+            for row in comparison.rows
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
 def analyst_evidence_panels(run: AnalystRun, scope: str) -> None:
     s = st.session_state
     comparisons = s.setdefault("evidence_comparisons", {})
@@ -880,30 +934,8 @@ def analyst_evidence_panels(run: AnalystRun, scope: str) -> None:
                         UIAction("OPEN_SOURCE_RECORD", event_id=source.event_id, evidence_key=key),
                         None,
                     )
-            st.subheader("Evidence map")
-            st.mermaid_chart(
-                evidence_map(
-                    comparison,
-                    s.get("reconstructions", {}).get(key),
-                    candidate,
-                    {person_id: person.display_name for person_id, person in PEOPLE.items()},
-                ),
-                alt="Source records, shared participants and evidence leading to human review.",
-            )
-            st.dataframe(
-                [
-                    {
-                        "Field": evidence_field_label(row.field, row.label),
-                        "Range record A": ui.evidence_display(row.field, row.value_a, weapon_names),
-                        "Range record B": ui.evidence_display(row.field, row.value_b, weapon_names),
-                        "State": row.state.replace("_", " ").capitalize(),
-                    }
-                    for row in comparison.rows
-                ],
-                hide_index=True,
-                width="stretch",
-            )
             proposal = s.get("reconstructions", {}).get(key)
+            render_source_comparison(comparison, candidate, proposal, names, weapon_names)
             if proposal is None:
                 continue
             st.write("**Session reconstruction proposal**")
@@ -2593,10 +2625,520 @@ def inbox() -> None:
             guidance_resources()
 
 
+def select_unit_metric(target: str, finding_codes: tuple[str, ...]) -> None:
+    if target == "priority":
+        st.session_state["unit-personnel-filter"] = target
+        st.session_state["unit-personnel-search"] = ""
+    else:
+        for code in finding_codes:
+            st.session_state[f"unit-finding-{code}"] = True
+
+
+def unit_metrics(overview: UnitOverview) -> None:
+    findings = {finding.code for finding in overview.findings if finding.count}
+    anchors = {"all": "unit-personnel", "activity": "unit-activity"}
+    with st.container(key="unit-metrics", horizontal=True):
+        for target, title, value, detail in ui.unit_metric_tiles(overview.metrics):
+            with st.container(key=f"unit-metric-{target}"):
+                st.markdown(ui.summary_tile_html(title, value, detail), unsafe_allow_html=True)
+                codes = (target,)
+                if target == "pending_drafts":
+                    codes = (target, "possible_shared_event")
+                available = tuple(code for code in codes if code in findings)
+                anchor = anchors.get(target)
+                if anchor is None and not available and target != "priority":
+                    anchor = "unit-documentation"
+                if anchor:
+                    st.markdown(
+                        f'<a class="bb-unit-view" href="#{anchor}" target="_self">View</a>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.button(
+                        "View",
+                        key=f"unit-view-{target}",
+                        type="tertiary",
+                        on_click=select_unit_metric,
+                        args=(target, available),
+                    )
+
+
+def unit_activity(activity: Sequence[MonthActivity]) -> None:
+    st.markdown('<h3 id="unit-activity">Recorded training activity</h3>', unsafe_allow_html=True)
+    values = [
+        {
+            "month": month.label,
+            "approved": month.approved_events,
+            "days": month.event_days,
+            "participations": month.participations,
+            "unknown": month.unknown_count_events,
+            "Known activity counts": month.approved_events - month.unknown_count_events,
+            "Includes Unknown activity count": month.unknown_count_events,
+        }
+        for month in activity
+    ]
+    base = alt.Chart(alt.InlineData(values=values)).encode(
+        x=alt.X(
+            "month:N",
+            sort=[month.label for month in activity],
+            title=None,
+            axis=alt.Axis(ticks=False, labelAngle=-45),
+        ),
+        tooltip=[
+            alt.Tooltip("month:N", title="Month"),
+            alt.Tooltip("approved:Q", title="Approved events"),
+            alt.Tooltip("days:Q", title="Distinct event days"),
+            alt.Tooltip("participations:Q", title="Participations"),
+            alt.Tooltip("unknown:Q", title="Unknown-count events"),
+        ],
+    )
+    segments = ["Known activity counts", "Includes Unknown activity count"]
+    maximum = max((month.approved_events for month in activity), default=0)
+    bars = (
+        base.transform_fold(segments, as_=["count_status", "events"])
+        .mark_bar()
+        .encode(
+            y=alt.Y(
+                "events:Q",
+                stack="zero",
+                title="Approved events",
+                scale=alt.Scale(domainMin=0, domainMax=max(1, maximum)),
+                axis=alt.Axis(tickMinStep=1),
+            ),
+            color=alt.Color(
+                "count_status:N",
+                scale=alt.Scale(domain=segments, range=["#AAB8BF", "#52687A"]),
+                legend=alt.Legend(title=None, orient="bottom", labelLimit=260),
+            ),
+            order=alt.Order("count_status:N", sort="descending"),
+        )
+    )
+    empty = base.transform_filter("datum.approved === 0")
+    marker = empty.mark_tick(orient="horizontal", size=14, thickness=4, color="#D9DEE2").encode(
+        y=alt.YDatum(0)
+    )
+    empty_label = empty.mark_text(
+        text="No records", angle=270, align="left", dx=6, color="#66707A", fontSize=10
+    ).encode(y=alt.YDatum(0))
+    chart = (
+        (bars + marker + empty_label)
+        .properties(height=240, background="#FFFFFF")
+        .configure_view(stroke=None)
+        .configure_axis(labelColor="#66707A", gridColor="#ECEFF1", domainColor="#D9DEE2")
+    )
+    st.altair_chart(
+        chart,
+        width="stretch",
+        theme=None,
+        key="unit-training-activity",
+        alt="Monthly approved events and events with Unknown activity counts",
+    )
+    st.caption(
+        "Bars show recorded approved events. "
+        "An absence of records does not establish an absence of training."
+    )
+
+
+def unit_event_row(event: TrainingEvent, key: str) -> None:
+    draft = event.draft
+    crews = ", ".join(crew.crew_name for crew in draft.crews)
+    with st.container(key=f"unit-event-{key}-{event.event_id}"):
+        details, action = st.columns([4, 1], vertical_alignment="center")
+        with details:
+            ui.compact_line(
+                f"{draft.event_date:%d %b %Y} · {draft.weapon_name} · {label(event.status)}"
+            )
+            ui.compact_line(f"{event.event_id} · {crews}", muted=True)
+        with action:
+            if st.button("Open record", key=f"unit-open-{key}-{event.event_id}"):
+                open_review(event.event_id)
+
+
+def unit_shared_events(overview: UnitOverview) -> None:
+    names = {person_id: person.display_name for person_id, person in PEOPLE.items()}
+    for candidate in overview.shared_candidates:
+        first_id, second_id = candidate.source_ids
+        try:
+            first = store.get_event(CONN, first_id)
+            second = store.get_event(CONN, second_id)
+        except store.StoreError:
+            st.caption("A source record is no longer available.")
+            continue
+        ui.compact_line(f"{first.event_id} + {second.event_id}")
+        for source in (first, second):
+            unit_event_row(source, f"shared-{candidate.key}")
+        if st.toggle("Compare records", key=f"unit-compare-{candidate.key}"):
+            comparison = compare_sources(first, second)
+            weapon_names = {
+                source.draft.weapon_system_id: source.draft.weapon_name
+                for source in comparison.sources
+            }
+            for signal in candidate.signals:
+                st.caption(ui.signal_display(signal, names))
+            render_source_comparison(comparison, candidate, None, names, weapon_names)
+    st.page_link(PAGES["inbox"], label="Open Review")
+
+
+def unit_finding_details(
+    finding: Finding,
+    overview: UnitOverview,
+    assessments: Mapping[str, ReadinessAssessment],
+) -> None:
+    if finding.code == "possible_shared_event":
+        unit_shared_events(overview)
+    elif finding.code == "months_without_records":
+        for month in overview.activity:
+            if month.state == "no_records_available":
+                ui.compact_line(month.label)
+        st.caption("No approved information is available for these months.")
+    elif finding.code == "insufficient_history":
+        affected_ids = set(finding.person_ids)
+        for row in overview.personnel:
+            if row.person_id not in affected_ids:
+                continue
+            assessment = assessments.get(row.person_id)
+            pattern = assessment.ml_pattern if assessment else None
+            ui.compact_line(f"{row.name} · {row.section}")
+            st.caption(
+                pattern.reason if pattern and pattern.reason else "Pattern comparison unavailable."
+            )
+            if st.button("Occupational history", key=f"unit-insufficient-{row.person_id}"):
+                open_occupational_history(row.person_id, origin="unit")
+    else:
+        for event_id in finding.event_ids:
+            try:
+                event = store.get_event(CONN, event_id)
+            except store.StoreError:
+                ui.compact_line(f"{event_id} is no longer available.", muted=True)
+            else:
+                unit_event_row(event, finding.code)
+
+
+def toggle_unit_finding(key: str) -> None:
+    st.session_state[key] = not st.session_state.get(key, False)
+
+
+def unit_documentation(
+    overview: UnitOverview,
+    assessments: Mapping[str, ReadinessAssessment],
+) -> None:
+    st.markdown('<h3 id="unit-documentation">Documentation quality</h3>', unsafe_allow_html=True)
+    for finding in overview.findings:
+        summary = ui.unit_finding_summary_html(finding)
+        with st.container(key=f"unit-documentation-{finding.code}"):
+            if not finding.count:
+                st.markdown(summary, unsafe_allow_html=True)
+                continue
+            key = f"unit-finding-{finding.code}"
+            expanded = st.session_state.get(key, False)
+            details, action = st.columns([5, 1], vertical_alignment="center")
+            with details:
+                st.markdown(summary, unsafe_allow_html=True)
+            with action, st.container(horizontal=True, horizontal_alignment="right"):
+                st.button(
+                    "Hide details" if expanded else "View details",
+                    key=f"unit-toggle-{finding.code}",
+                    type="tertiary",
+                    on_click=toggle_unit_finding,
+                    args=(key,),
+                )
+            if expanded:
+                unit_finding_details(finding, overview, assessments)
+
+
+def unit_person_row(row: PersonnelRow) -> None:
+    with st.container(key=f"unit-person-{row.person_id}"):
+        st.markdown(ui.unit_person_cells_html(row), unsafe_allow_html=True)
+        with st.container(
+            key=f"unit-row-actions-{row.person_id}",
+            horizontal=True,
+            wrap=False,
+            horizontal_alignment="right",
+            vertical_alignment="center",
+            gap="xxsmall",
+        ):
+            if st.button(
+                "Profile",
+                help="Open the person’s profile",
+                key=f"unit-profile-{row.person_id}",
+                type="tertiary",
+            ):
+                open_history(row.person_id)
+            if st.button(
+                "History",
+                help="Open the person’s occupational history",
+                key=f"unit-history-{row.person_id}",
+                type="tertiary",
+            ):
+                open_occupational_history(row.person_id, origin="unit")
+
+
+def unit_personnel(overview: UnitOverview) -> None:
+    st.markdown('<h3 id="unit-personnel">Personnel overview</h3>', unsafe_allow_html=True)
+    search_column, filter_column = st.columns(2)
+    with search_column:
+        query = st.text_input(
+            "Search personnel", key="unit-personnel-search", placeholder="Name, callsign or section"
+        )
+    with filter_column:
+        selection = st.selectbox(
+            "Filter personnel",
+            tuple(ui.UNIT_PERSONNEL_FILTERS),
+            format_func=ui.UNIT_PERSONNEL_FILTERS.__getitem__,
+            key="unit-personnel-filter",
+        )
+    rows = [row for row in overview.personnel if ui.unit_person_matches(row, query, selection)]
+    st.caption(f"{len(rows)} {'person' if len(rows) == 1 else 'people'}")
+    if not rows:
+        st.caption("No personnel match these filters.")
+        return
+    with st.container(key="unit-roster"):
+        st.markdown(ui.UNIT_PERSONNEL_HEADER_HTML, unsafe_allow_html=True)
+        for row in rows:
+            unit_person_row(row)
+
+
+def unit_intelligence() -> None:
+    with st.container(key="unit-intelligence"):
+        ui.brand("Unit Intelligence")
+        subtitle = st.empty()
+        with st.container(key="unit-controls", horizontal=True, wrap=True, gap="medium"):
+            scope_value = st.segmented_control(
+                "Scope",
+                ("", *sections(CONN)),
+                default="",
+                required=True,
+                format_func=lambda value: value or "All sections",
+                key="unit-scope",
+                persist_state="session",
+                wrap=True,
+            )
+            months = st.segmented_control(
+                "Reporting period",
+                (6, 12, 24),
+                default=12,
+                required=True,
+                format_func=lambda value: f"{value} months",
+                key="unit-period",
+                persist_state="session",
+                wrap=True,
+            )
+        scope = scope_value or None
+        assessments = all_readiness(ANALYSIS_AS_OF)
+        period = trailing_period(ANALYSIS_AS_OF, months)
+        overview = build_unit_overview(
+            CONN,
+            period=period,
+            assessments=assessments,
+            section=scope,
+        )
+        units = sorted({PEOPLE[person_id].unit for person_id in overview.person_ids})
+        subtitle_parts = (
+            overview.scope_label if scope is not None else "All sections",
+            ", ".join(units),
+            f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}",
+        )
+        subtitle.caption(" · ".join(part for part in subtitle_parts if part))
+        unit_metrics(overview)
+        unit_activity(overview.activity)
+        unit_documentation(overview, assessments)
+        unit_personnel(overview)
+        with st.expander("About these figures"):
+            for limitation in overview.limitations:
+                ui.compact_line(limitation)
+            ui.compact_line(
+                "Counts come from approved records only; drafts and rejected records are excluded."
+            )
+
+
 def people_list() -> None:
     st.session_state.pop("history_person_id", None)
     st.session_state.pop("people_person", None)
     history()
+
+
+def occupational_timeline(history: OccupationalHistory) -> None:
+    st.markdown("### Activity timeline")
+    if history.records:
+        values = [
+            {
+                "date": f"{record.event_date}T00:00:00",
+                "weapon": record.weapon_name,
+                "event": record.event_id,
+                "role": label(record.participation_role),
+                "crew": record.crew_name,
+                "count": count_text(record.physical_event_count),
+                "known": record.count_known,
+                "provenance": record.provenance,
+            }
+            for record in history.records
+        ]
+        domain = [
+            alt.DateTime(year=day.year, month=day.month, date=day.day)
+            for day in (history.period.start, history.period.end)
+        ]
+        ticks = [
+            alt.DateTime(year=month.start.year, month=month.start.month, date=month.start.day)
+            for month in history.months
+        ]
+        weapon_rows = len({record.weapon_name for record in history.records})
+        chart = (
+            alt.Chart(alt.InlineData(values=values))
+            .mark_point(size=120, filled=True, strokeWidth=2, opacity=1)
+            .encode(
+                x=alt.X(
+                    "date:T",
+                    title=None,
+                    scale=alt.Scale(domain=domain, nice=False),
+                    axis=alt.Axis(
+                        format="%b %y",
+                        values=ticks,
+                        grid=True,
+                        gridColor="#ECEFF1",
+                        labelOverlap="greedy",
+                    ),
+                ),
+                y=alt.Y("weapon:N", title=None, axis=alt.Axis(ticks=False, labelLimit=140)),
+                fill=alt.condition("datum.known", alt.value("#663845"), alt.value("white")),
+                stroke=alt.condition("datum.known", alt.value("white"), alt.value("#663845")),
+                order=alt.Order("known:N", sort="descending"),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date", format="%d %b %Y"),
+                    alt.Tooltip("event:N", title="Event"),
+                    alt.Tooltip("role:N", title="Role"),
+                    alt.Tooltip("crew:N", title="Crew"),
+                    alt.Tooltip("count:N", title="Count"),
+                    alt.Tooltip("provenance:N", title="Provenance"),
+                ],
+            )
+            .properties(height=max(140, weapon_rows * 54), background="#FFFFFF")
+            .configure_view(stroke=None)
+            .configure_axis(labelColor="#66707A", domainColor="#D9DEE2", tickColor="#D9DEE2")
+        )
+        st.altair_chart(
+            chart,
+            width="stretch",
+            theme=None,
+            key="occupational-timeline",
+            alt="Approved occupational records by date and weapon system",
+        )
+        st.caption("Filled marks indicate known counts. Open rings indicate Unknown counts.")
+    st.markdown(ui.occupational_months_html(history.months), unsafe_allow_html=True)
+    st.caption(
+        "No records available is not evidence of no training. "
+        "First and last records do not establish service coverage."
+    )
+
+
+def occupational_documentation(history: OccupationalHistory) -> None:
+    with st.container(key="occupational-documentation", border=True):
+        st.markdown("### Documentation limitations")
+        for item in history.missing_information:
+            ui.compact_line(item.text)
+            if item.event_ids:
+                with st.container(key=f"occupational-evidence-{item.code}", horizontal=True):
+                    for event_id in item.event_ids:
+                        if st.button(event_id, key=f"occupational-{item.code}-{event_id}"):
+                            open_review(event_id)
+        excluded = history.excluded
+        st.caption(
+            f"{excluded.drafts} drafts awaiting review · "
+            f"{excluded.rejected} rejected records, not part of history"
+        )
+        with st.expander("Report limitations"):
+            for limitation in history.limitations:
+                ui.compact_line(limitation)
+
+
+def occupational_records(history: OccupationalHistory) -> None:
+    st.markdown("### Records")
+    if not history.records:
+        st.caption("No approved records available in this reporting period.")
+    for record in reversed(history.records):
+        with st.container(key=f"occupational-record-{record.event_id}"):
+            details, action = st.columns([4, 1], vertical_alignment="center")
+            with details:
+                description = (
+                    f"{record.event_date:%d %b %Y} · {record.weapon_name} · "
+                    f"{label(record.participation_role)} ({record.crew_name})"
+                )
+                count = (
+                    "*Unknown*"
+                    if record.physical_event_count is None
+                    else str(record.physical_event_count)
+                )
+                st.markdown(f"{ui.markdown_text(ui.one_line(description))} · {count}")
+                ui.compact_line(
+                    f"{record.provenance} · Evidence {', '.join(record.evidence_refs)}", muted=True
+                )
+            with action, st.container(horizontal=True, horizontal_alignment="right"):
+                if st.button("Open record", key=f"occupational-open-{record.event_id}"):
+                    open_review(record.event_id)
+
+
+def occupational_history() -> None:
+    person_id = st.session_state.get("occupational_person_id")
+    if person_id not in PEOPLE:
+        st.caption("Choose a person to view their occupational history.")
+        st.page_link(PAGES["history"], label="People")
+        return
+    with st.container(key="occupational-history"):
+        person = PEOPLE[person_id]
+        from_unit = st.session_state.get("occupational_origin") == "unit"
+        back_label = "← Unit Intelligence" if from_unit else f"← {person.display_name}"
+        if ui.action(back_label, "occupational-back"):
+            if from_unit:
+                st.switch_page(PAGES["unit"])
+                return
+            open_history(person_id)
+        ui.brand(person.display_name)
+        ui.compact_line(f"{person.section} · {person.unit}", muted=True)
+        months = st.segmented_control(
+            "Reporting period",
+            (6, 12, 24),
+            default=12,
+            format_func=lambda value: f"{value} months",
+            key="occupational-months",
+            required=True,
+        )
+        period = trailing_period(ANALYSIS_AS_OF, months)
+        history = build_person_history(CONN, person_id, period=period, generated_on=date.today())
+        st.markdown(
+            ui.occupational_summary_html(history.summary, history.period.end),
+            unsafe_allow_html=True,
+        )
+        occupational_timeline(history)
+        occupational_documentation(history)
+        occupational_records(history)
+
+        filename = f"blastbridge-occupational-history-{person_id}-{history.period.end}"
+        with st.container(key="occupational-export", border=True):
+            st.markdown("### Export")
+            st.caption(
+                f"Report generated: {history.generated_on:%d %b %Y} · "
+                f"Records through: {history.period.end:%d %b %Y} (analysis date)"
+            )
+            with st.container(horizontal=True, wrap=True):
+                st.download_button(
+                    "Download PDF report",
+                    data=render_history_pdf(history),
+                    file_name=f"{filename}.pdf",
+                    mime="application/pdf",
+                    on_click="ignore",
+                    type="primary",
+                )
+                st.download_button(
+                    "Download JSON",
+                    data=history_json(history),
+                    file_name=f"{filename}.json",
+                    mime="application/json",
+                    on_click="ignore",
+                    type="secondary",
+                )
+            st.caption(
+                "Both files are generated from the same report. "
+                f"JSON schema {history.schema_id} v{history.schema_version}."
+            )
 
 
 def history() -> None:
@@ -2653,6 +3195,8 @@ def history() -> None:
         ui.brand(p.display_name)
         st.caption(f"{p.section} · {p.unit}")
         st.caption(f"Analysis as of {ANALYSIS_AS_OF:%d %b %Y}")
+        if st.button("Occupational history", key="person-occupational-history"):
+            open_occupational_history(person_id)
     status = assessment.overall_readiness_status
     if status is ReadinessStatus.ROUTINE_MONITORING:
         st.caption(status.label)
@@ -2861,8 +3405,17 @@ def history() -> None:
 
 PAGES = {
     "dashboard": st.Page(dashboard, title="Home", icon=":material/calendar_month:", default=True),
+    "unit": st.Page(
+        unit_intelligence, title="Unit Intelligence", url_path="unit", icon=":material/monitoring:"
+    ),
     "history": st.Page(people_list, title="People", icon=":material/groups:", url_path="history"),
     "person": st.Page(history, title="Person", url_path="person", visibility="hidden"),
+    "occupational": st.Page(
+        occupational_history,
+        title="Occupational history",
+        url_path="occupational-history",
+        visibility="hidden",
+    ),
     "inbox": st.Page(inbox, title="Review", icon=":material/inbox:"),
     "new": st.Page(
         new_event, title="Log training event", icon=":material/add_circle:", visibility="hidden"

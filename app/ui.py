@@ -17,8 +17,12 @@ from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
+from blastbridge.product.followup import FollowUpState
 from blastbridge.product.models import CrewPosition
+from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
+from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
+from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 CSS = """
 <style>
@@ -451,6 +455,144 @@ input, textarea {background:var(--bb-surface)!important;}
   .bb-source-fields {grid-template-columns:minmax(0,1fr); gap:4px;}
   .bb-source-fields dd {margin-bottom:8px;}
 }
+/* Occupational history */
+:is(.st-key-occupational-history,.st-key-unit-intelligence) {
+  padding:16px 20px; border:1px solid var(--bb-line); border-radius:8px;
+  background:var(--bb-surface);}
+.st-key-occupational-history .bb-history-tiles,
+.st-key-occupational-history .bb-history-months {
+  display:grid; gap:8px; margin:8px 0;}
+.st-key-occupational-history .bb-history-tiles {
+  grid-template-columns:minmax(0,1.65fr) repeat(4,minmax(0,1fr));}
+@media (max-width:850px) {
+  .st-key-occupational-history .bb-history-tiles {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));}
+}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-tile {
+  padding:12px; border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:5px; min-width:0; overflow-wrap:anywhere;}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-value {
+  font:16px/1.35 Georgia,serif; margin-top:4px;}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-detail {
+  font-size:12px; color:var(--bb-muted); margin-top:4px;}
+.st-key-occupational-history .bb-history-months {
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,106px),1fr));}
+.st-key-occupational-history .bb-history-month {
+  padding:7px 8px; border:1px solid var(--bb-line); border-radius:5px;
+  background:var(--bb-soft); font-size:12px;}
+.st-key-occupational-history .bb-history-month.empty {
+  background:repeating-linear-gradient(
+    135deg,var(--bb-surface) 0 5px,var(--bb-page) 5px 6px);}
+.st-key-occupational-history .bb-history-month-heading {display:block; font-size:13px;}
+.st-key-occupational-history .bb-history-month-count {color:var(--bb-accent);}
+.st-key-occupational-history .bb-history-month-partial {
+  border-bottom:2px dashed var(--bb-line-strong);}
+.st-key-occupational-history .bb-history-legend {
+  display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:6px;
+  color:var(--bb-muted); font-size:12px;}
+.st-key-occupational-history .bb-history-legend span {
+  display:inline-flex; align-items:center; gap:6px;}
+.st-key-occupational-history .bb-history-legend i {
+  box-sizing:border-box; width:12px; height:12px; padding:0;}
+.st-key-occupational-history [class*="st-key-occupational-record-"] {
+  border-top:1px solid var(--bb-line); padding-top:8px;}
+.st-key-occupational-history [class*="st-key-occupational-record-"] .bb-compact {
+  font-family:Georgia,serif;}
+.st-key-occupational-history [class*="st-key-occupational-record-"] em {color:var(--bb-muted);}
+.st-key-occupational-export {padding:12px 16px; background:var(--bb-page);}
+.st-key-occupational-export [data-testid="stDownloadButton"] button {
+  border-radius:6px; min-height:38px;}
+.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"] {
+  background:var(--bb-accent); border-color:var(--bb-accent); color:white;}
+.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"]:hover {
+  background:var(--bb-accent-hover);}
+.st-key-occupational-history [class*="st-key-occupational-evidence-"] button {
+  min-height:28px; padding:1px 8px; color:var(--bb-muted);}
+/* Unit intelligence */
+.st-key-unit-intelligence .st-key-unit-metrics {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));
+  align-items:stretch; gap:8px;}
+.st-key-unit-intelligence .st-key-unit-metrics > [data-testid="stLayoutWrapper"] {
+  min-width:0; width:100%;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] {
+  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:6px; padding:10px; gap:3px; height:100%; min-width:0;}
+.st-key-unit-intelligence .bb-history-tile {
+  display:grid; grid-template-rows:minmax(2.6em,auto) auto minmax(4.5em,auto);
+  align-content:start; border:0; padding:0;}
+.st-key-unit-intelligence .bb-history-tile .bb-label {line-height:1.25; margin:0;}
+.st-key-unit-intelligence .bb-history-tile .bb-history-value {font-size:27px; margin:0;}
+.st-key-unit-intelligence .bb-history-detail {line-height:1.25;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] > :last-child {margin-top:auto;}
+.st-key-unit-intelligence :is(.bb-unit-view,button[kind="tertiary"]) {
+  display:inline-flex; align-items:center; color:var(--bb-accent); font-size:12px;
+  font-weight:600; line-height:1.25; padding:0 3px; min-height:26px; text-decoration:none;}
+.st-key-unit-intelligence button[kind="tertiary"] p {font-size:inherit; line-height:inherit;}
+.st-key-unit-intelligence :is(.bb-unit-view,button[kind="tertiary"]):hover {
+  color:var(--bb-accent-hover); text-decoration:underline;}
+.st-key-unit-intelligence [class*="st-key-unit-event-"] {
+  border-top:1px solid var(--bb-line); padding:8px 0;}
+.st-key-unit-intelligence [class*="st-key-unit-documentation-"] {
+  border:1px solid var(--bb-line); border-radius:6px; padding:7px 12px; gap:4px;}
+.st-key-unit-intelligence [class*="st-key-unit-documentation-"]:has(button):hover {
+  border-color:var(--bb-line-strong);}
+.st-key-unit-intelligence .bb-unit-finding-title {font-weight:650; color:var(--bb-ink);}
+.st-key-unit-intelligence .bb-unit-finding-count {
+  display:inline-block; margin-left:7px; padding:1px 7px; border-radius:12px;
+  background:var(--bb-subtle); color:var(--bb-ink); font-size:11px; font-weight:650;}
+.st-key-unit-intelligence .bb-unit-finding-count.empty {
+  background:transparent; color:var(--bb-muted); font-weight:400; padding-left:2px;}
+.st-key-unit-intelligence .bb-unit-finding-detail {color:var(--bb-muted); font-size:12px;}
+.st-key-unit-roster {--bb-unit-actions:104px; gap:0!important;}
+.st-key-unit-roster :is([class*="st-key-unit-person-"],.bb-unit-table-header) {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--bb-unit-actions);
+  align-items:center; gap:8px; padding:5px 6px;}
+.st-key-unit-roster [class*="st-key-unit-person-"] {
+  min-height:46px; border-top:1px solid var(--bb-line);}
+.st-key-unit-roster [class*="st-key-unit-person-"]:hover {background:var(--bb-page);}
+.st-key-unit-roster .bb-unit-table-header {
+  background:var(--bb-page); border-radius:5px 5px 0 0; color:var(--bb-muted);
+  font-weight:650; font-size:11px; line-height:1.25;}
+.st-key-unit-roster .bb-unit-cells {
+  display:grid; align-items:center; gap:6px;
+  grid-template-columns:minmax(126px,1.15fr) 42px minmax(0,1.25fr) 69px
+    73px 53px minmax(132px,1.3fr) 66px;}
+.st-key-unit-roster .bb-unit-cells > * {min-width:0; overflow-wrap:break-word; hyphens:auto;}
+.st-key-unit-roster :is(.bb-unit-table-header .bb-unit-cells > *, .bb-unit-num, .bb-unit-last) {
+  white-space:nowrap;}
+.st-key-unit-roster .bb-unit-data {font-size:12px; line-height:1.25;}
+.st-key-unit-roster .bb-unit-name strong {display:block; font:700 13px/1.25 Georgia,serif;}
+.st-key-unit-roster .bb-unit-name small {display:block; color:var(--bb-muted); font-size:10px;}
+.st-key-unit-roster .bb-unit-name .bb-unit-section-narrow {display:none;}
+.st-key-unit-roster .bb-unit-num {text-align:right; font-variant-numeric:tabular-nums;}
+.st-key-unit-roster .bb-unit-actions-heading {text-align:right;}
+.st-key-unit-roster [class*="st-key-unit-row-actions-"] {justify-content:flex-end; gap:2px;}
+.st-key-unit-roster [class*="st-key-unit-row-actions-"] button {
+  font-size:11px; white-space:nowrap;}
+.st-key-unit-roster .bb-unit-pill {
+  display:inline-block; border-radius:9px; padding:2px 5px;
+  background:var(--bb-subtle); color:var(--bb-muted); font-size:11px; line-height:1.2;
+  max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  vertical-align:middle;}
+.st-key-unit-roster .bb-unit-pill.review {color:#663E75; background:#F1EBF4;}
+.st-key-unit-roster .bb-unit-pill.medical {color:var(--bb-followup); background:#F5EDE1;}
+.st-key-unit-roster .bb-unit-pill.urgent {color:var(--bb-urgent); background:#F6E7E7;}
+.st-key-unit-roster .bb-unit-pill.empty {background:transparent; padding:0;}
+@media (max-width:850px) {
+  .st-key-unit-roster .bb-unit-cells {
+    grid-template-columns:minmax(110px,1.45fr) 42px 69px
+      53px minmax(0,1.35fr) 66px;}
+  .st-key-unit-roster :is(.bb-unit-role,.bb-unit-last) {display:none;}
+}
+@media (max-width:580px) {
+  .st-key-unit-roster {--bb-unit-actions:90px;}
+  .st-key-unit-roster .bb-unit-cells {gap:4px; grid-template-columns:repeat(5,minmax(0,1fr));}
+  .st-key-unit-roster .bb-unit-section {display:none;}
+  .st-key-unit-roster .bb-unit-name .bb-unit-section-narrow {display:block;}
+  .st-key-unit-roster .bb-unit-table-header .bb-unit-cells > * {white-space:normal;}
+}
+.st-key-unit-intelligence :is(#unit-activity,#unit-personnel,#unit-documentation) {
+  scroll-margin-top:80px;}
 </style>
 """
 
@@ -623,13 +765,205 @@ def intake_result_for_mode(
 def navigation_section(page_key: str) -> str | None:
     return {
         "dashboard": "dashboard",
+        "unit": "unit",
         "new": "dashboard",
         "history": "history",
         "person": "history",
+        "occupational": "history",
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
     }.get(page_key)
+
+
+def summary_tile_html(label: str, value: str, detail: str) -> str:
+    """Render a tile using escaped labels and values."""
+    return (
+        f'<div class="bb-history-tile"><div class="bb-label">{escape(label)}</div>'
+        f'<div class="bb-history-value">{escape(one_line(value))}</div>'
+        f'<div class="bb-history-detail">{escape(detail)}</div></div>'
+    )
+
+
+def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
+    """Format the approved-record summary as a responsive row of tiles."""
+    first, last = summary.all_recorded_first_date, summary.all_recorded_last_date
+    span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
+    weapons = " · ".join(summary.weapon_systems) or "None recorded"
+    sources = " · ".join(
+        f"{source.replace('_', ' ').capitalize()} ({count})"
+        for source, count in summary.sources.items()
+    )
+    tiles = (
+        (
+            "Approved events",
+            str(summary.approved_events),
+            f"{summary.distinct_event_days} distinct event days",
+        ),
+        ("Weapon systems", weapons, ""),
+        (
+            "Activity counts",
+            f"{summary.known_count_records} known · {summary.unknown_count_records} Unknown",
+            "",
+        ),
+        ("Evidence sources", sources or "None recorded", ""),
+    )
+    content = "".join(summary_tile_html(*tile) for tile in tiles)
+    all_records = summary_tile_html(
+        f"All approved records through {period_end:%d %b %Y}:", span, "not service coverage"
+    )
+    return f'<div class="bb-history-tiles">{all_records}{content}</div>'
+
+
+def occupational_months_html(months: Sequence[MonthCoverage]) -> str:
+    """Format calendar coverage with labels that convey status without color."""
+    legend = (
+        '<div class="bb-history-legend">'
+        '<span><i class="bb-history-month"></i>Records available</span>'
+        '<span><i class="bb-history-month empty"></i>No records available</span>'
+        '<span><i class="bb-history-month bb-history-month-partial"></i>Partial month</span>'
+        "</div>"
+    )
+    cells = []
+    for month in months:
+        available = month.state == "records_available"
+        css = "bb-history-month" if available else "bb-history-month empty"
+        count = f"{month.records} {'record' if month.records == 1 else 'records'}"
+        state = (
+            f'<strong class="bb-history-month-count">{count}</strong>'
+            if available
+            else "No records available"
+        )
+        partial = ' <span class="bb-history-detail">Partial</span>' if month.partial else ""
+        if month.partial:
+            css += " bb-history-month-partial"
+        cells.append(
+            f'<div class="{css}"><strong class="bb-history-month-heading">'
+            f"{month.label}{partial}</strong>{state}</div>"
+        )
+    return f'{legend}<div class="bb-history-months">{"".join(cells)}</div>'
+
+
+UNIT_PERSONNEL_FILTERS = {
+    "all": "All",
+    "priority": "Occupational review priority",
+    "followup": "Follow-up suggested/urgent",
+    "insufficient": "Insufficient history",
+    "unknown": "Unknown counts",
+}
+
+
+def unit_metric_tiles(metrics: UnitMetrics) -> tuple[tuple[str, str, str, str], ...]:
+    """Format each unit metric with its drill-down destination."""
+    days = "day" if metrics.distinct_event_days == 1 else "days"
+    drafts = "draft" if metrics.pending_drafts == 1 else "drafts"
+    shared = "event" if metrics.possible_shared_events == 1 else "events"
+    return (
+        ("all", "Personnel in scope", str(metrics.personnel), "Roster members"),
+        (
+            "activity",
+            "Approved events",
+            str(metrics.approved_events),
+            f"{metrics.distinct_event_days} distinct event {days}",
+        ),
+        (
+            "priority",
+            "Occupational review priority",
+            str(metrics.elevated_pattern),
+            "Occupational pattern only — not medical",
+        ),
+        (
+            "unknown_activity_count",
+            "Unknown counts",
+            str(metrics.unknown_count_records),
+            "Approved events with a crew count missing",
+        ),
+        (
+            "pending_drafts",
+            "Pending review",
+            str(metrics.pending_drafts),
+            f"{metrics.pending_drafts} {drafts} · "
+            f"{metrics.possible_shared_events} possible shared {shared}",
+        ),
+    )
+
+
+def unit_finding_summary_html(finding: Finding) -> str:
+    """Show the finding and its explanation as one summary."""
+    count = str(finding.count) if finding.count else "None found"
+    css = "bb-unit-finding-count" if finding.count else "bb-unit-finding-count empty"
+    return (
+        f'<div><span class="bb-unit-finding-title">{escape(one_line(finding.title))}</span>'
+        f'<span class="{css}">{count}</span></div>'
+        f'<div class="bb-unit-finding-detail">{escape(one_line(finding.detail))}</div>'
+    )
+
+
+UNIT_PERSONNEL_HEADER_HTML = (
+    '<div class="bb-unit-table-header"><div class="bb-unit-cells">'
+    '<span>Name</span><span class="bb-unit-section">Section</span>'
+    '<span class="bb-unit-role">Role</span><span class="bb-unit-num">Events / days</span>'
+    '<span class="bb-unit-last">Last record</span><span class="bb-unit-num">Unknown</span>'
+    "<span>Occupational pattern</span><span>Follow-up</span>"
+    '</div><span class="bb-unit-actions-heading">Actions</span></div>'
+)
+
+
+def unit_person_cells_html(row: PersonnelRow) -> str:
+    """Format compact display cells while preserving full status labels in tooltips."""
+    pattern, followup = row.pattern_status, row.followup_state
+    no_pattern = "Not assessed" if row.readiness is None else "—"
+    pattern_text, pattern_tone = {
+        PatternStatus.ATYPICAL_ELEVATED_ACTIVITY: ("Atypical elevated cadence", "review"),
+        PatternStatus.ATYPICAL_REDUCED_ACTIVITY: ("Atypical reduced cadence", "muted"),
+        PatternStatus.TYPICAL_RECORDED_PATTERN: ("Typical", "muted"),
+        PatternStatus.PATTERN_NOT_AVAILABLE: ("Insufficient history", "muted"),
+        None: (no_pattern, "empty"),
+    }[pattern]
+    followup_text, followup_tone = {
+        FollowUpState.FOLLOW_UP_SUGGESTED: ("Suggested", "medical"),
+        FollowUpState.URGENT_EVALUATION_RECOMMENDED: ("Urgent", "urgent"),
+        FollowUpState.NO_FOLLOWUP_RULE_TRIGGERED: ("—", "empty"),
+        None: ("—", "empty"),
+    }[followup]
+    pattern_title = escape(pattern.label if pattern else no_pattern)
+    followup_title = escape(followup.label if followup else "—")
+    last = f"{row.last_record_date:%d %b %Y}" if row.last_record_date else "—"
+    section = escape(one_line(row.section))
+    short_section = section.removesuffix(" Section")
+    return (
+        '<div class="bb-unit-cells bb-unit-data">'
+        f'<div class="bb-unit-name"><strong>{escape(one_line(row.name))}</strong>'
+        f"<small>{escape(one_line(row.callsign))}</small>"
+        f'<small class="bb-unit-section-narrow">{section}</small></div>'
+        f'<span class="bb-unit-section" title="{section}">{short_section}</span>'
+        f'<span class="bb-unit-role">{escape(one_line(row.home_position))}</span>'
+        f'<span class="bb-unit-num">{row.approved_events} / {row.distinct_event_days}</span>'
+        f'<span class="bb-unit-last">{last}</span>'
+        f'<span class="bb-unit-num">{row.unknown_count_records}</span>'
+        f'<div><span class="bb-unit-pill {pattern_tone}" title="{pattern_title}">'
+        f"{pattern_text}</span></div>"
+        f'<div><span class="bb-unit-pill {followup_tone}" title="{followup_title}">'
+        f"{followup_text}</span></div></div>"
+    )
+
+
+def unit_person_matches(row: PersonnelRow, query: str, selection: str) -> bool:
+    """Filter without changing roster order or combining occupational and follow-up states."""
+    text = f"{row.name} {row.callsign} {row.section} {row.home_position}".casefold()
+    if query.strip().casefold() not in text:
+        return False
+    return {
+        "all": True,
+        "priority": row.pattern_status is PatternStatus.ATYPICAL_ELEVATED_ACTIVITY,
+        "followup": row.followup_state
+        in (
+            FollowUpState.FOLLOW_UP_SUGGESTED,
+            FollowUpState.URGENT_EVALUATION_RECOMMENDED,
+        ),
+        "insufficient": row.pattern_status in (None, PatternStatus.PATTERN_NOT_AVAILABLE),
+        "unknown": row.unknown_count_records > 0,
+    }[selection]
 
 
 def review_badge(count: int) -> str:
@@ -649,9 +983,9 @@ def navigation(pages: dict, current_page: str, pending_count: int) -> None:
     active = navigation_section(current_page)
     with st.container(key="app-nav"):
         for column, key, title in zip(
-            st.columns(3),
-            ("dashboard", "history", "inbox"),
-            ("Home", "People", review_badge(pending_count)),
+            st.columns(4),
+            ("dashboard", "unit", "history", "inbox"),
+            ("Home", "Unit", "People", review_badge(pending_count)),
             strict=True,
         ):
             with column:

@@ -1,6 +1,7 @@
 """Navigation, badge and attention presentation follow deterministic application state."""
 
 import importlib
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -11,11 +12,15 @@ from blastbridge.product.agent import IntakeResult, ProviderError, ScriptedProvi
 from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.evidence import Signal
+from blastbridge.product.followup import FollowUpState
 from blastbridge.product.image_intake import load_image_replay
 from blastbridge.product.models import EventStatus
+from blastbridge.product.occupational_history import MonthCoverage
+from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
 from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE
 from blastbridge.product.symptoms import DangerSign, Symptom
+from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 
 @pytest.fixture
@@ -27,15 +32,147 @@ def ui(monkeypatch):
 def test_navigation_sections_cover_visible_and_nested_pages(ui):
     expected = {
         "dashboard": "dashboard",
+        "unit": "unit",
         "new": "dashboard",
         "history": "history",
         "person": "history",
+        "occupational": "history",
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
     }
     assert {page: ui.navigation_section(page) for page in expected} == expected
     assert ui.navigation_section("unknown") is None
+
+
+def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
+    displayed = []
+    monkeypatch.setattr(ui.st, "container", lambda **_: nullcontext())
+    monkeypatch.setattr(ui.st, "columns", lambda count: [nullcontext() for _ in range(count)])
+    monkeypatch.setattr(ui.st, "page_link", lambda page, *, label: displayed.append((page, label)))
+    pages = {key: key for key in ("dashboard", "unit", "history", "inbox")}
+    ui.navigation(pages, "unit", 2)
+    assert displayed == [
+        ("dashboard", "Home"),
+        ("unit", "Unit"),
+        ("history", "People"),
+        ("inbox", "Review 2"),
+    ]
+
+
+def test_unit_metric_and_finding_labels(ui):
+    metrics = UnitMetrics(
+        personnel=9,
+        approved_events=5,
+        distinct_event_days=3,
+        elevated_pattern=1,
+        insufficient_history=2,
+        unknown_count_records=4,
+        pending_drafts=6,
+        possible_shared_events=2,
+    )
+    metric_tiles = ui.unit_metric_tiles(metrics)
+    tiles = {key: (title, count, detail) for key, title, count, detail in metric_tiles}
+    assert tiles["activity"] == ("Approved events", "5", "3 distinct event days")
+    assert tiles["priority"][2] == "Occupational pattern only — not medical"
+    assert tiles["unknown_activity_count"][0] == "Unknown counts"
+    assert tiles["pending_drafts"][2] == "6 drafts · 2 possible shared events"
+    assert "&lt;crew&gt;" in ui.summary_tile_html("Crew", "<crew>", "Recorded")
+    singular = metrics.model_copy(
+        update={"distinct_event_days": 1, "pending_drafts": 1, "possible_shared_events": 1}
+    )
+    qualifiers = {key: detail for key, _, _, detail in ui.unit_metric_tiles(singular)}
+    assert qualifiers["activity"] == "1 distinct event day"
+    assert qualifiers["pending_drafts"] == "1 draft · 1 possible shared event"
+    finding = Finding(code="pending_drafts", title="Pending drafts", count=0, detail="Review")
+    assert '<span class="bb-unit-finding-count empty">None found</span>' in (
+        ui.unit_finding_summary_html(finding)
+    )
+    with_matches = finding.model_copy(update={"count": 3})
+    html = ui.unit_finding_summary_html(with_matches)
+    assert '<span class="bb-unit-finding-count">3</span>' in html
+    assert '<div class="bb-unit-finding-detail">Review</div>' in html
+
+
+def test_unit_personnel_filters_keep_pattern_and_follow_up_separate(ui):
+    row = PersonnelRow(
+        person_id="FIC-001",
+        name="Avery Kestrel",
+        callsign="KESTREL",
+        section="1st Section",
+        home_position="Launcher chief",
+        approved_events=6,
+        distinct_event_days=4,
+        last_record_date=date(2026, 10, 19),
+        unknown_count_records=0,
+        pattern_status=PatternStatus.ATYPICAL_ELEVATED_ACTIVITY,
+        followup_state=None,
+        readiness=ReadinessStatus.REVIEW_PRIORITY,
+    )
+    assert ui.unit_person_matches(row, " kestrel ", "priority")
+    assert not ui.unit_person_matches(row, "2nd Section", "all")
+    assert not ui.unit_person_matches(row, "", "followup")
+    assert not ui.unit_person_matches(row, "", "unknown")
+    followup_row = row.model_copy(
+        update={
+            "pattern_status": PatternStatus.PATTERN_NOT_AVAILABLE,
+            "followup_state": FollowUpState.URGENT_EVALUATION_RECOMMENDED,
+            "unknown_count_records": 1,
+        }
+    )
+    assert not ui.unit_person_matches(followup_row, "", "priority")
+    assert ui.unit_person_matches(followup_row, "", "followup")
+    assert ui.unit_person_matches(followup_row, "", "insufficient")
+    assert ui.unit_person_matches(followup_row, "", "unknown")
+    elevated = ui.unit_person_cells_html(row)
+    assert "Atypical elevated cadence" in elevated
+    assert 'class="bb-unit-num">6 / 4' in elevated
+    insufficient = ui.unit_person_cells_html(followup_row)
+    assert "Insufficient history" in insufficient
+    assert 'class="bb-unit-pill urgent" title="Urgent medical evaluation recommended">Urgent' in (
+        insufficient
+    )
+    no_signal = row.model_copy(
+        update={
+            "name": "Avery <Kestrel>",
+            "pattern_status": PatternStatus.TYPICAL_RECORDED_PATTERN,
+            "followup_state": FollowUpState.NO_FOLLOWUP_RULE_TRIGGERED,
+        }
+    )
+    typical = ui.unit_person_cells_html(no_signal)
+    assert "Avery &lt;Kestrel&gt;" in typical
+    assert 'title="Typical recorded pattern">Typical' in typical
+    assert 'title="No rule-based follow-up signal">—' in typical
+
+
+def test_coverage_formats_human_month_labels_and_keeps_json_keys(ui):
+    month = MonthCoverage(
+        month="2025-11",
+        start=date(2025, 11, 1),
+        end=date(2025, 11, 20),
+        partial=True,
+        records=0,
+        event_days=0,
+        state="no_records_available",
+    )
+    recorded = month.model_copy(
+        update={
+            "month": "2025-10",
+            "start": date(2025, 10, 1),
+            "end": date(2025, 10, 31),
+            "partial": False,
+            "records": 1,
+            "event_days": 1,
+            "state": "records_available",
+        }
+    )
+    html = ui.occupational_months_html((recorded, month))
+    assert "Nov 2025" in html
+    assert "Partial month" in html
+    assert "Records available" in html
+    assert "No records available" in html
+    assert '<strong class="bb-history-month-count">1 record</strong>' in html
+    assert month.model_dump(mode="json")["month"] == "2025-11"
 
 
 def test_agent_trace_rows_use_names_plain_validation_and_escaped_text(ui):

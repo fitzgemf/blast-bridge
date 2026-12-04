@@ -24,6 +24,12 @@ and distinct attention signals into one review workflow without merging them int
 6. **Evidence Intelligence:** surface possible duplicate records, compare fields, inspect an
    Evidence map and prepare a reconstruction with explicit conflicts and source provenance.
    Human decisions remain necessary; possible shared events are not confirmed duplicates.
+7. **Unit Intelligence:** an organization-level view of approved records for a section or the whole
+   unit over a 6/12/24-month reporting period: metrics, monthly recorded activity, documentation-quality
+   findings that drill down to records, people and the evidence comparison, and a personnel overview.
+8. **Occupational History and export:** a per-person longitudinal view of approved records with
+   monthly coverage, documentation limitations, evidence references, and a PDF report plus versioned
+   JSON (`blastbridge.occupational-history` v1.0) rendered from the same report object.
 
 ## Boundaries
 
@@ -39,7 +45,7 @@ Routine monitoring is quiet. Destructive record actions use restrained red text/
 
 ## Recorder workflow
 
-Top navigation has **Home**, **People** and **Review**. Home starts with a full-width organization
+Top navigation has **Home**, **Unit**, **People** and **Review**. Home starts with a full-width organization
 calendar and a compact selected-day card. Neutral dots mark approved training dates; red dots
 mark only the date of a confirmed urgent danger-sign report, within the analysis date.
 Current readiness never colors historical training dates. Blue diamonds on a person's calendar
@@ -71,6 +77,27 @@ training drafts only. Hidden logging, person-detail, training-record and Follow-
 available. Human approval and symptom confirmation stay explicit.
 Home's **Demo / Advanced** expander holds the analysis date, recorded-events table and confirmed
 demo reset. Reset restores the fictional records and the 19 Oct 2026 analysis/calendar date.
+
+## Unit Intelligence and Occupational History
+
+Both views read one aggregation layer (`occupational_history.py`, `unit_overview.py`) over approved
+records only; drafts and rejected records never enter them (drafts appear only as items awaiting review).
+The reporting period is the trailing 6, 12 or 24 calendar months ending at the analysis date.
+
+- **Approved events** and **distinct event days** are counted separately.
+- **Unknown activity counts** stay Unknown. Known launch totals state that they exclude Unknown records.
+- A month with no approved record is shown as **No records available**. That is unavailable information,
+  not zero training, and no month is labelled complete.
+- The person's first and last approved records are labelled as recorded span, not service coverage.
+- **Occupational review priority** counts only the existing elevated atypical cadence status. Medical
+  follow-up is shown in its own column with its existing deterministic states. People are listed by
+  section and name, never ranked by status. No new score, threshold or medical classification is added.
+- Findings: Unknown activity count, location not recorded, possible shared event (within the period),
+  pending drafts (any date), insufficient applicable history, and months without records. Each finding
+  lists the records or people behind it and opens the existing record, profile, Review or comparison.
+- The PDF and JSON exports come from the same `OccupationalHistory` object. Output is deterministic for
+  the same records, period and generation date. Counts are recorded physical launches, never dose,
+  pressure, injury probability or clinical risk. The PDF writer has no external dependency.
 
 ## Readiness precedence
 
