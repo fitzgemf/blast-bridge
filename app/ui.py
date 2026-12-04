@@ -687,6 +687,82 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved); background:#E9F1EC;}
 .st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup); background:#F5EDE1;}
 .st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent); background:#F6E7E7;}
+/* Pass 2: shell polish. Style-only st.html/markdown blocks must not add layout gaps. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > style:only-child),
+[data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style:only-child) {
+  display:none!important;}
+.block-container, [data-testid="stMainBlockContainer"] {padding-top:0!important;}
+[data-testid="stButton"] button p, [data-testid="stPopover"] button p,
+[data-testid="stDownloadButton"] button p {white-space:nowrap;}
+.st-key-page-header {padding:16px 0 12px;}
+.st-key-page-header [data-testid="stVerticalBlock"] {gap:2px;}
+.st-key-page-breadcrumbs {min-height:24px;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] a {padding:0 2px; min-height:24px;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] :is(p,span) {
+  font-size:12px!important; line-height:1.25; color:var(--bb-muted)!important;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] [data-testid="stIconMaterial"] {display:none;}
+.st-key-page-breadcrumbs .bb-crumb {color:var(--bb-muted);}
+.st-key-page-breadcrumbs [data-testid="stButton"] button:hover p {
+  color:var(--bb-accent); text-decoration:underline;}
+/* Case-review progress strip: steps reflect stored state only. */
+.bb-steps {display:flex; flex-wrap:wrap; gap:0; margin:0 0 4px; padding:0; list-style:none;
+  border:1px solid var(--bb-line); border-radius:6px; background:var(--bb-surface);
+  overflow:hidden;}
+.bb-steps li {flex:1 1 150px; display:flex; align-items:center; gap:8px; padding:10px 14px;
+  font-size:13px; color:var(--bb-muted); border-right:1px solid var(--bb-line); min-width:0;}
+.bb-steps li:last-child {border-right:0;}
+.bb-steps .bb-step-mark {flex:none; width:22px; height:22px; border-radius:50%;
+  display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:650;
+  border:1px solid var(--bb-line-strong); background:var(--bb-surface); color:var(--bb-muted);}
+.bb-steps .done {color:var(--bb-ink);}
+.bb-steps .done .bb-step-mark {background:var(--bb-approved); border-color:var(--bb-approved);
+  color:white;}
+.bb-steps .current {color:var(--bb-ink); font-weight:650; background:var(--bb-soft);
+  box-shadow:inset 0 -2px 0 var(--bb-accent);}
+.bb-steps .current .bb-step-mark {border-color:var(--bb-accent); color:var(--bb-accent);}
+.bb-steps .bb-step-state {display:block; font-size:11px; font-weight:400; color:var(--bb-muted);}
+/* Proposed change: Unknown -> documented value. */
+.bb-change {display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;}
+.bb-change .bb-before {color:var(--bb-muted); text-decoration:line-through;
+  text-decoration-color:#B9C0C6;}
+.bb-change .bb-after {font-weight:650; color:var(--bb-ink);}
+.bb-change .bb-arrow {color:var(--bb-muted);}
+.bb-summary-line {font-size:13px; color:var(--bb-muted); margin:2px 0 6px;}
+.bb-summary-line strong {color:var(--bb-ink); font-weight:650;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"] {
+  border-top:1px solid var(--bb-line); padding:8px 0;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"]:has([data-testid="stRadio"]) {
+  background:#FBF6F6; box-shadow:inset 3px 0 0 #E2BDBD; padding:8px 8px;}
+.bb-table-head {font-size:11px; font-weight:650; letter-spacing:.04em; text-transform:uppercase;
+  color:var(--bb-muted);}
+/* Import groups and compact record rows. */
+.bb-group-title {display:flex; align-items:center; gap:8px; margin:12px 0 4px;
+  font-size:14px; font-weight:650;}
+[class*="st-key-import-record-"] {border:1px solid var(--bb-line); border-radius:6px;
+  background:var(--bb-surface); padding:10px 14px; gap:2px!important;}
+[class*="st-key-import-record-"].needs-attention {box-shadow:inset 3px 0 0 var(--bb-followup);}
+.bb-record-meta {font-size:12px; color:var(--bb-muted);}
+/* Version timeline for record history. */
+.bb-version {position:relative; padding:0 0 4px 22px;}
+.bb-version::before {content:""; position:absolute; left:6px; top:6px; bottom:-10px;
+  border-left:1px solid var(--bb-line-strong);}
+.bb-version::after {content:""; position:absolute; left:2px; top:5px; width:9px; height:9px;
+  border-radius:50%; background:var(--bb-surface); border:2px solid var(--bb-review);}
+.bb-version.superseded {opacity:.78;}
+.bb-version.current::after {background:var(--bb-approved); border-color:var(--bb-approved);}
+.bb-version .bb-version-title {font-weight:650; font-size:14px;}
+.bb-version .bb-version-meta {font-size:12px; color:var(--bb-muted);}
+.bb-success {border:1px solid #BFD3C6; background:#F1F6F3; border-radius:6px; padding:12px 16px;
+  color:var(--bb-ink); font-size:14px;}
+.bb-success strong {color:var(--bb-approved);}
+.bb-change-table {width:100%; border-collapse:collapse; font-size:13px; margin:6px 0 10px;}
+.bb-change-table th {text-align:left; font-size:11px; font-weight:650; text-transform:uppercase;
+  letter-spacing:.04em; color:var(--bb-muted); border-bottom:1px solid var(--bb-line);
+  padding:6px 8px;}
+.bb-change-table td {border-bottom:1px solid var(--bb-line); padding:7px 8px;}
+.st-key-surface-person-insights [class*="st-key-attention-band-"] {padding:8px 12px!important;}
+.st-key-surface-person-insights [class*="st-key-attention-band-"] p {margin:0; font-size:14px;}
+.bb-doc-legend {font-size:12px; color:var(--bb-muted); margin:4px 0;}
 </style>
 """
 
@@ -772,6 +848,58 @@ def section_title(
 
 def status_tag(text: str, tone: str = "") -> str:
     return f'<span class="bb-status-tag {escape(tone)}">{escape(text)}</span>'
+
+
+RESOLUTION_STEPS = (
+    "Documentation gap",
+    "Supplemental evidence",
+    "Proposed correction",
+    "Human review",
+    "Approved",
+)
+
+
+def resolution_progress(
+    *,
+    gap: bool,
+    evidence: bool,
+    proposal_ready: bool,
+    in_review: bool,
+    approved: bool,
+) -> tuple[tuple[str, str], ...]:
+    """Step states derived from stored facts only; a later step is never shown done early."""
+    reached = (gap, evidence, proposal_ready, in_review, approved)
+    done = 0
+    while done < len(reached) and reached[done]:
+        done += 1
+    if approved:
+        return tuple((name, "done") for name in RESOLUTION_STEPS)
+    return tuple(
+        (name, "done" if index < done else "current" if index == done else "todo")
+        for index, name in enumerate(RESOLUTION_STEPS)
+    )
+
+
+def progress_strip_html(steps: Sequence[tuple[str, str]]) -> str:
+    labels = {"done": "Complete", "current": "Current step", "todo": "Not started"}
+    items = "".join(
+        f'<li class="{escape(state)}"><span class="bb-step-mark" aria-hidden="true">'
+        f"{'&#10003;' if state == 'done' else index}</span><span>{escape(name)}"
+        f'<span class="bb-step-state">{labels[state]}</span></span></li>'
+        for index, (name, state) in enumerate(steps, start=1)
+    )
+    return f'<ol class="bb-steps" aria-label="Resolution progress">{items}</ol>'
+
+
+def change_html(before: str, after: str) -> str:
+    """A proposed or approved value change, readable without colour."""
+    if before == after:
+        return f'<span class="bb-change"><span class="bb-after">{escape(after)}</span></span>'
+    return (
+        f'<span class="bb-change"><span class="bb-before">{escape(before)}</span>'
+        f'<span class="bb-arrow" aria-label="changes to">&rarr;</span>'
+        f'<span class="bb-after">{escape(after)}</span></span>'
+    )
 
 
 def surface(key: str):

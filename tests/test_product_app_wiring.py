@@ -230,14 +230,14 @@ def test_sample_import_and_correction_approval_update_history(tmp_path, monkeypa
     at.session_state["resolve_original_id"] = "EVT-DEMO-03"
     at.session_state["resolve_origin"] = "unit"
     _show_callable_page(at, "resolve")
-    assert _button(at, "← Unit Intelligence")
+    assert _button(at, "Unit Intelligence")
     _button(at, "Import external records").click().run()
-    assert _button(at, "← Resolve supplemental evidence")
+    assert _button(at, "Resolve EVT-DEMO-03")
 
     _import_sample(at)
-    _button(at, "Resolve EVT-DEMO-03").click().run()
+    _button(at, "Continue resolving EVT-DEMO-03").click().run()
     assert not at.exception
-    assert _button(at, "← Unit Intelligence")
+    assert _button(at, "Unit Intelligence")
     assert any("Documented by Demo Range Control" in item.value for item in at.markdown)
     _button(at, "Create correction draft").click().run()
     assert not at.exception
