@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 _LEFT = 42
 _RIGHT = 570
 _BOTTOM = 66
-_TABLE_WIDTHS = (64, 90, 70, 52, 60, 112, 80)
+_TABLE_WIDTHS = (64, 80, 70, 64, 58, 112, 80)
 _TABLE_LABELS = ("Date", "Weapon", "Role", "Crew", "Count", "Provenance", "Evidence refs")
 # Application palette: burgundy accent #663845 and charcoal shell #20252B (DeviceRGB, 0-1).
 _ACCENT = "0.400 0.220 0.271"

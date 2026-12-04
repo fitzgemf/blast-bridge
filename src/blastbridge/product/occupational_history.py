@@ -14,7 +14,14 @@ from blastbridge.models.training_tempo import ParticipationRole
 
 from . import store
 from .evidence import participants
-from .models import EventStatus, HistoryEntry, IntakeSource, ProductModel, provenance_text
+from .models import (
+    EventStatus,
+    HistoryEntry,
+    IntakeSource,
+    ProductModel,
+    TrainingEvent,
+    provenance_text,
+)
 
 SCHEMA: Final = "blastbridge.occupational-history"
 SCHEMA_VERSION: Final = "1.1"
@@ -185,12 +192,37 @@ class OccupationalHistory(ProductModel):
     filters: HistoryFilters | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+def _approved_provenance(conn: sqlite3.Connection, event: TrainingEvent) -> str:
+    """Provenance as the application shows it, including corrections and imported records."""
+    if event.amends:
+        supplement_id = next(
+            (key for key in event.reconstructed_from or () if key != event.amends), None
+        )
+        source = supplement_id or "supplement not recorded"
+        if supplement_id is not None:
+            try:
+                supplement = store.get_event(conn, supplement_id)
+            except store.StoreError:
+                supplement = None
+            if supplement is not None and supplement.external_ref is not None:
+                ref = supplement.external_ref
+                source = f"{ref.source_system} {ref.external_record_id}"
+        return f"Correction — human approved · from {event.amends} + {source}"
+    if event.external_ref is not None:
+        ref = event.external_ref
+        return (
+            f"Organizational record — imported ({ref.source_system} {ref.external_record_id}), "
+            "human approved"
+        )
+    return provenance_text(event.intake_source, EventStatus.APPROVED)
+
+
 def _participation_record(conn: sqlite3.Connection, entry: HistoryEntry) -> HistoryRecord:
     event = store.get_event(conn, entry.event_id)
     return HistoryRecord(
         **entry.model_dump(),
         count_known=entry.physical_event_count is not None,
-        provenance=provenance_text(entry.intake_source, EventStatus.APPROVED),
+        provenance=_approved_provenance(conn, event),
         evidence_refs=(entry.event_id, *(event.reconstructed_from or ())),
         amends=event.amends,
     )

@@ -15,7 +15,7 @@ from blastbridge.product.occupational_history import (
     filter_history,
     trailing_period,
 )
-from blastbridge.product.report_pdf import render_unit_report_pdf
+from blastbridge.product.report_pdf import render_history_pdf, render_unit_report_pdf
 from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE, DEMO_SOURCE_DRAFTS
 from blastbridge.product.unit_overview import build_unit_overview
 from blastbridge.product.unit_report import build_unit_report, unit_report_json
@@ -133,3 +133,39 @@ def test_unit_pdf_paginates_and_is_deterministic(conn):
     assert f"Page 1 of {pages}".encode() in pdf
     assert f"Page {pages} of {pages}".encode() in pdf
     assert b"No records available" in pdf
+
+
+def test_history_export_provenance_names_the_approved_correction(conn):
+    original = store.get_event(conn, "EVT-DEMO-03")
+    crew = original.draft.crews[-1].model_copy(update={"physical_event_count": 10})
+    supplement = original.draft.model_copy(update={"crews": (crew,)})
+    ref = ExternalRef(
+        source_system="Range Control",
+        external_record_id="R-3",
+        file_name="sample.csv",
+        file_sha256="0" * 64,
+        rows=(2, 3, 4),
+    )
+    supplement_id = store.save_draft(
+        conn, supplement, intake_source=IntakeSource.IMPORT, external_ref=ref
+    )
+    draft = to_draft(prepare_correction(original, store.get_event(conn, supplement_id)))
+    event_id = store.save_correction_draft(
+        conn,
+        original_id=original.event_id,
+        supplement_id=supplement_id,
+        supplement_revision=1,
+        draft=draft,
+    )
+    assert store.approve_event(conn, event_id, 1)
+    person_id = crew.members[0].person_id
+    history = build_person_history(conn, person_id, period=PERIOD, generated_on=GENERATED)
+    corrected = next(record for record in history.records if record.event_id == event_id)
+    expected = "Correction — human approved · from EVT-DEMO-03 + Range Control R-3"
+    assert corrected.provenance == expected
+    assert all(
+        record.provenance.startswith("Organizational record")
+        for record in history.records
+        if record.event_id != event_id
+    )
+    assert b"Correction" in render_history_pdf(history)
