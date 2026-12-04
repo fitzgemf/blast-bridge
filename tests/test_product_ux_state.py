@@ -112,17 +112,22 @@ def test_untrusted_import_label_is_literal_markdown(ui):
 
 def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
     displayed = []
+    headings = []
     monkeypatch.setattr(ui.st, "container", lambda **_: nullcontext())
-    monkeypatch.setattr(ui.st, "columns", lambda count: [nullcontext() for _ in range(count)])
+    monkeypatch.setattr(ui.st, "markdown", lambda text, **_: headings.append(text))
     monkeypatch.setattr(ui.st, "page_link", lambda page, *, label: displayed.append((page, label)))
     pages = {key: key for key in ("dashboard", "unit", "history", "inbox")}
-    ui.navigation(pages, "unit", 2)
+    ui.navigation(pages, "unit", 2, date(2026, 10, 19))
     assert displayed == [
         ("dashboard", "Home"),
         ("unit", "Unit"),
         ("history", "People"),
-        ("inbox", "Review 2"),
+        ("inbox", "Review"),
     ]
+    assert any('class="bb-nav-count"' in text and ">2</span>" in text for text in headings)
+    assert any("BlastBridge" in text for text in headings)
+    disclosure = "Fictional demonstration data · Analysis date 19 Oct 2026"
+    assert any(disclosure in text for text in headings)
 
 
 def test_unit_metric_and_finding_labels(ui):
@@ -471,3 +476,23 @@ def test_image_content_error_is_not_replaced_by_replay(ui, monkeypatch):
         failed,
         False,
     )
+
+
+def test_resolution_progress_never_runs_ahead_of_stored_state(ui):
+    states = dict(ui.resolution_progress(gap=True, evidence=True, in_review=False, approved=False))
+    assert states["Supplemental evidence"] == "done"
+    assert states["Proposed correction"] == "current"
+    assert states["Human review"] == states["Approved"] == "todo"
+    states = dict(ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=False))
+    assert states["Proposed correction"] == "done"
+    assert states["Human review"] == "current"
+    assert states["Approved"] == "todo"
+    assert set(
+        dict(
+            ui.resolution_progress(gap=True, evidence=True, in_review=True, approved=True)
+        ).values()
+    ) == {"done"}
+    html = ui.progress_strip_html(
+        ui.resolution_progress(gap=True, evidence=False, in_review=False, approved=False)
+    )
+    assert "Current step" in html and "Not started" in html

@@ -4,13 +4,17 @@ import csv
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from html import escape
 from io import StringIO
+from typing import Literal
 from zlib import crc32
 
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
+from streamlit.navigation.page import StreamlitPage
 
 from blastbridge.product.agent import IntakeResult, ProviderError
 from blastbridge.product.analyst import AnalystRun
@@ -29,6 +33,7 @@ from blastbridge.product.models import (
     provenance_text,
 )
 from blastbridge.product.occupational_history import (
+    HistoryRecord,
     HistorySummary,
     MonthCoverage,
     record_source_label,
@@ -39,13 +44,13 @@ from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
 
 CSS = """
 <style>
-:root {--bb-ink:#181C20; --bb-muted:#66707A; --bb-line:#D9DEE2; --bb-line-strong:#C5CBD0;
-  --bb-page:#F3F4F5; --bb-surface:#FFFFFF; --bb-subtle:#ECEFF1; --bb-shell:#20252B;
-  --bb-accent:#663845; --bb-accent-hover:#522D38; --bb-soft:#EFE8EA;
+:root {--bb-ink:#24272B; --bb-muted:#565C62; --bb-line:#DED9D0; --bb-line-strong:#C9C3B8;
+  --bb-page:#F3F1ED; --bb-surface:#FDFCF9; --bb-subtle:#EEEAE3; --bb-shell:#20252B;
+  --bb-accent:#663845; --bb-accent-hover:#522D38; --bb-soft:#F1E9EA;
   --bb-review:#52687A; --bb-followup:#94631E; --bb-urgent:#AA3939; --bb-approved:#426852;
-  --bb-font:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,
+  --bb-font:"Source Sans","Source Sans 3",system-ui,-apple-system,"Segoe UI",Helvetica,Arial,
     sans-serif;
-  --bb-mono:ui-monospace,SFMono-Regular,Consolas,monospace;}
+  --bb-mono:"Source Code Pro",ui-monospace,SFMono-Regular,Consolas,monospace;}
 /* Shell and typography. */
 [data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"] {margin-bottom:0!important;}
 [data-testid="stMarkdownContainer"] > :last-child,
@@ -55,7 +60,7 @@ html, body, [data-testid="stApp"] {
 html, body, [data-testid="stApp"], button, input, textarea, select {
   font-family:var(--bb-font)!important;}
 code, pre, kbd {font-family:var(--bb-mono)!important;}
-.block-container {max-width:880px; padding:12px 32px 64px; min-width:0;}
+.block-container {padding:0 24px 56px; min-width:0;}
 [data-testid="stMain"] {scroll-padding-top:80px;}
 h1, h2, h3, [id] {scroll-margin-top:80px;}
 [data-testid="stHeader"] {display:none;}
@@ -66,13 +71,11 @@ h2 {font-size:22px!important; font-weight:650!important; letter-spacing:-.01em;}
 h3 {font-size:20px!important; font-weight:650!important; letter-spacing:-.005em;
   padding:4px 0!important; line-height:1.3!important;}
 p {font-size:15px; font-weight:400; line-height:1.5;}
-[data-testid="stCaptionContainer"] {color:var(--bb-muted); font-size:13px;}
+[data-testid="stCaptionContainer"] {color:var(--bb-muted); font-size:13px; opacity:1;}
 [data-testid="stVerticalBlock"] {gap:8px;}
 [data-testid="stCaptionContainer"] p {
   color:var(--bb-muted)!important; font-size:13px; line-height:1.45; margin-bottom:8px;}
 .bb-sub {color:var(--bb-muted); margin:0 0 8px;}
-.bb-brand {display:flex; align-items:baseline; justify-content:space-between; gap:16px;}
-.bb-brand h1 {margin:0; padding:0 0 4px;}
 .bb-pill {display:inline-block; color:var(--bb-muted); font-size:13px; line-height:1.6;}
 .bb-pill.review {color:var(--bb-review);}
 .bb-pill.medical {color:var(--bb-followup); font-weight:600;}
@@ -140,28 +143,70 @@ button:focus-visible, a:focus-visible {
   width:100%; border:0; background:transparent; color:var(--bb-ink);
   border-radius:0; justify-content:flex-start; text-align:left;}
 [data-testid="stPopoverBody"] [data-testid="stButton"] button:hover {background:var(--bb-subtle);}
-/* Native navigation: a dark shell with plain labels and an underline for the active page. */
-.st-key-app-nav {position:sticky; top:0; z-index:100; background:var(--bb-shell);
-  padding:0 8px; border-radius:8px; border:0; width:100%; margin:0 auto 24px;}
-/* Streamlit wraps the nav container in a 52 px layout wrapper; stick the wrapper so the nav
-   stays pinned within the full-height page block. The page-coloured band hides content
-   scrolling beneath the nav's rounded corners. */
+/* Application shell */
 [data-testid="stLayoutWrapper"]:has(> .st-key-app-nav) {
-  position:sticky; top:0; z-index:100; background:var(--bb-page); padding-top:8px;}
-.st-key-app-nav [data-testid="stPageLink"] {display:flex; justify-content:center;}
-.st-key-app-nav [data-testid="stElementContainer"] {margin:0!important;}
+  position:sticky; top:0; z-index:100;}
+.st-key-app-nav {
+  position:relative; min-height:52px; gap:4px 16px; background:var(--bb-shell);
+  box-shadow:0 0 0 100vmax var(--bb-shell); clip-path:inset(0 -100vmax);}
+.st-key-app-nav .bb-app-wordmark {color:white; font-size:17px; font-weight:700; white-space:nowrap;}
+.st-key-app-nav .bb-app-disclosure {color:#C9CFD4; font-size:12px; white-space:nowrap;}
+.st-key-app-nav > [data-testid="stLayoutWrapper"]:has(> .st-key-app-disclosure),
+.st-key-app-nav > .st-key-app-disclosure {margin-left:auto;}
 .st-key-app-nav [data-testid="stPageLink"] a {
-  justify-content:center; border-radius:0; padding:12px 16px; margin:0; background:transparent;}
-.st-key-app-nav [data-testid="stPageLink"] :is(a,p,span,svg) {color:#B4BCC4!important;}
-.st-key-app-nav [data-testid="stPageLink"] p {font-size:14px; font-weight:500;}
-.st-key-app-nav [data-testid="stPageLink"] svg {fill:currentColor;}
-.st-key-app-nav [class*="st-key-nav-item-"][class*="-active"] [data-testid="stPageLink"] a {
-  background:transparent; box-shadow:inset 0 -2px 0 #C99BA7;}
+  height:52px; padding:0 10px; border-radius:0; background:transparent;}
+.st-key-app-nav [data-testid="stPageLink"] :is(a,p,span,svg) {color:#C9CFD4!important;}
+.st-key-app-nav [data-testid="stPageLink"] p {font-size:13px; font-weight:500; white-space:nowrap;}
+.st-key-app-nav [class*="-active"] [data-testid="stPageLink"] a {
+  box-shadow:inset 0 -2px 0 var(--bb-accent);}
 .st-key-app-nav [class*="-active"] [data-testid="stPageLink"] :is(a,p,span,svg) {
-  color:#FFFFFF!important;}
-.st-key-app-nav [class*="-active"] [data-testid="stPageLink"] p {font-weight:600;}
-.st-key-app-nav [data-testid="stPageLink"] a:hover {background:rgba(255,255,255,.06);}
-.st-key-app-nav [data-testid="stPageLink"] a:hover :is(p,span,svg) {color:#FFFFFF!important;}
+  color:white!important; font-weight:650;}
+.st-key-app-nav [data-testid="stPageLink"] a:hover {background:#2D343B;}
+@media (max-width:900px) {
+  .st-key-app-nav {gap:0 8px;}
+  .st-key-app-nav [data-testid="stPageLink"] a {padding:0 6px; height:42px;}
+}
+@media (max-width:660px) {
+  .st-key-app-nav > [data-testid="stLayoutWrapper"]:has(> .st-key-app-disclosure),
+  .st-key-app-nav > .st-key-app-disclosure {margin:0; width:100%;}
+  .st-key-app-nav .bb-app-disclosure {padding-bottom:6px; white-space:normal;}
+}
+.st-key-page-header {padding:14px 0 8px; gap:4px;}
+.st-key-page-header h1 {font-size:28px!important; font-weight:650!important; margin:0;}
+.st-key-page-breadcrumbs {gap:4px; color:var(--bb-muted);}
+.st-key-page-breadcrumbs [data-testid="stButton"] button {
+  min-height:26px; color:var(--bb-muted); padding:0 2px;}
+.st-key-page-breadcrumbs [data-testid="stButton"] button p,
+.st-key-page-breadcrumbs .bb-crumb {font-size:12px; line-height:1.25;}
+.st-key-page-header .bb-avatar {margin:0;}
+.st-key-page-title-line > [data-testid="stLayoutWrapper"]:has(> .st-key-page-actions),
+.st-key-page-title-line > .st-key-page-actions {margin-left:auto;}
+.st-key-section-title-line > [data-testid="stLayoutWrapper"]:has(> .st-key-section-actions),
+.st-key-section-title-line > .st-key-section-actions {margin-left:auto;}
+[class*="st-key-layout-split-"] >
+  :is([data-testid="stHorizontalBlock"],[data-testid="stLayoutWrapper"]) {
+  gap:16px; align-items:flex-start;}
+@media (max-width:900px) {
+  [class*="st-key-layout-split-"] > [data-testid="stHorizontalBlock"],
+  [class*="st-key-layout-split-"] > [data-testid="stLayoutWrapper"] >
+    [data-testid="stHorizontalBlock"] {flex-direction:column; align-items:stretch;}
+  [class*="st-key-layout-split-"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  [class*="st-key-layout-split-"] > [data-testid="stLayoutWrapper"] >
+    [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+      width:100%!important; flex:auto!important; min-width:0;}
+}
+.bb-section-title {font-size:16px!important; line-height:1.35!important; font-weight:650!important;}
+.bb-status-tag {
+  display:inline-block; padding:2px 6px; border:1px solid transparent; border-radius:4px;
+  background:var(--bb-subtle); color:var(--bb-ink); font-size:12px; line-height:1.3;}
+.bb-status-tag.approved {background:#E7EFEA; color:var(--bb-approved);}
+.bb-status-tag.review {background:#E8EDF1; color:var(--bb-review);}
+.bb-status-tag.followup {background:#F5EDE1; color:var(--bb-followup);}
+.bb-status-tag.urgent {background:#F6E7E7; color:var(--bb-urgent);}
+.bb-status-tag.unknown {
+  background:var(--bb-surface); color:var(--bb-followup); border-color:#D9C3A3;}
+.bb-status-tag.unresolved {
+  background:var(--bb-surface); color:var(--bb-urgent); border-color:#E2BDBD;}
 /* Calendars. */
 .st-key-cal-org, .st-key-cal-person {padding:0; background:transparent; gap:2px!important;}
 :is(.st-key-cal-org,.st-key-cal-person) [data-testid="stCaptionContainer"] {margin-top:8px;}
@@ -216,9 +261,9 @@ button:focus-visible, a:focus-visible {
 /* Bounded task objects: one white surface, a hairline border, no shadow. */
 .st-key-proposed-draft, .st-key-decision-summary, .st-key-approval-summary,
 [class*="st-key-surface-"], .st-key-ai-workspace, [class*="st-key-ask-workspace-"] {
-  background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:10px;
+  background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:6px;
   box-shadow:none;}
-.st-key-proposed-draft, .st-key-decision-summary, .st-key-approval-summary {padding:24px;}
+.st-key-proposed-draft, .st-key-decision-summary, .st-key-approval-summary {padding:20px;}
 .st-key-training-event-fields, .st-key-review-event-fields, [class*="st-key-crew-fields-"] {
   padding:16px 0; border-bottom:1px solid var(--bb-line);}
 [data-testid="stExpander"], [data-testid="stExpander"] details {
@@ -311,20 +356,16 @@ input, textarea {background:var(--bb-surface)!important;}
 [class*="st-key-insight-"] summary p strong {
   font-size:15px; font-weight:600; color:var(--bb-ink);}
 [class*="st-key-insight-"] summary p span {font-size:10px;}
-[class*="st-key-surface-"] {padding:20px 24px; margin:24px 0 8px;}
-.bb-home-date {font-size:15px; font-weight:500; line-height:22px; margin:0;
-  color:var(--bb-muted);}
-[data-testid="stElementContainer"]:has(.bb-home-date) {min-height:22px; margin:0;}
-.st-key-selected-day, .st-key-person-selected-day {gap:8px; margin-top:16px;}
-.st-key-selected-day h3, .st-key-person-selected-day h3 {
-  font-size:17px!important; font-weight:600!important; padding:0!important;}
+[class*="st-key-surface-"] {padding:20px; margin:0 0 8px; min-width:0;}
+.st-key-surface-symptom-form {max-width:960px; margin-inline:auto;}
+.st-key-selected-day, .st-key-person-selected-day {gap:8px;}
 [class*="st-key-selected-day-heading-"] [data-testid="stColumn"] {min-width:0;}
 [class*="st-key-selected-day-heading-"] .st-key-log-action,
 [class*="st-key-selected-day-heading-"] .st-key-symptom-log {margin:0;}
-.st-key-attention-heading {margin-top:24px; justify-content:space-between;}
+.st-key-attention-heading {justify-content:space-between;}
 .st-key-attention-heading [data-testid="stPageLink"] {white-space:nowrap;}
 .st-key-attention-heading [data-testid="stPageLink"] p {font-size:14px;}
-.st-key-surface-org .st-key-log-action [data-testid="stPopover"] {justify-content:flex-end;}
+.st-key-surface-org-day .st-key-log-action [data-testid="stPopover"] {justify-content:flex-end;}
 .st-key-ai-workspace {padding:24px;}
 .st-key-proposed-draft {margin-top:16px;}
 .bb-avatar {width:36px; height:36px; border-radius:50%; display:flex;
@@ -338,14 +379,9 @@ input, textarea {background:var(--bb-surface)!important;}
 [class*="st-key-listrow-"]:has(.bb-avatar) [data-testid="stMarkdown"] div:not(.bb-avatar),
 [class*="st-key-listrow-"]:has(.bb-avatar) [data-testid="stMarkdownContainer"] {
   position:static;}
-.st-key-person-header {position:relative; padding-left:68px; gap:2px;}
-.st-key-person-header .bb-avatar {width:52px; height:52px; top:0;
-  transform:none; font-size:17px;}
-.st-key-person-header > [data-testid="stElementContainer"]:has(.bb-avatar) {
-  position:absolute; left:0; top:0; width:52px;}
-.st-key-person-header .bb-brand h1 {padding-bottom:0;}
-.st-key-person-header [data-testid="stCaptionContainer"] p {margin-bottom:0;}
-.st-key-person-header [data-testid="stExpander"] summary {padding:4px 0; min-height:36px;}
+.st-key-page-header .bb-avatar {
+  position:static; transform:none; width:48px; height:48px; font-size:16px;}
+
 .st-key-person-selected-day [data-testid="stCaptionContainer"] p {margin-bottom:0;}
 [class*="st-key-insight-"] summary {position:relative; padding:14px 0 14px 52px;
   min-height:68px;}
@@ -456,7 +492,7 @@ input, textarea {background:var(--bb-surface)!important;}
 [class*="st-key-ask-draft-"] {background:var(--bb-page); border-radius:8px; padding:16px 20px;}
 [data-testid="stMermaidChart"] img {filter:saturate(.45);}
 @media (max-width:850px) {
-  .block-container {padding:12px 20px 48px;}
+  .block-container {padding:0 24px 48px;}
   h1 {font-size:26px!important;}
   [class*="st-key-surface-"] {padding:16px;}
   .st-key-ai-workspace, .st-key-proposed-draft {padding:16px;}
@@ -469,9 +505,7 @@ input, textarea {background:var(--bb-surface)!important;}
   .bb-source-fields dd {margin-bottom:8px;}
 }
 /* Occupational history */
-:is(.st-key-occupational-history,.st-key-unit-intelligence) {
-  padding:16px 20px; border:1px solid var(--bb-line); border-radius:8px;
-  background:var(--bb-surface);}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) {min-width:0;}
 .st-key-occupational-history .bb-history-tiles,
 .st-key-occupational-history .bb-history-months {
   display:grid; gap:8px; margin:8px 0;}
@@ -485,7 +519,11 @@ input, textarea {background:var(--bb-surface)!important;}
   padding:12px; border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
   border-radius:5px; min-width:0; overflow-wrap:anywhere;}
 :is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-value {
-  font:16px/1.35 Georgia,serif; margin-top:4px;}
+  font:600 26px/1.25 var(--bb-font); margin-top:4px; font-variant-numeric:tabular-nums;}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-value.is-text {
+  font-size:16px;}
+:is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-tile .bb-label {
+  text-transform:uppercase; letter-spacing:.035em; font-size:12px;}
 :is(.st-key-occupational-history,.st-key-unit-intelligence) .bb-history-detail {
   font-size:12px; color:var(--bb-muted); margin-top:4px;}
 .st-key-occupational-history .bb-history-months {
@@ -494,8 +532,7 @@ input, textarea {background:var(--bb-surface)!important;}
   padding:7px 8px; border:1px solid var(--bb-line); border-radius:5px;
   background:var(--bb-soft); font-size:12px;}
 .st-key-occupational-history .bb-history-month.empty {
-  background:repeating-linear-gradient(
-    135deg,var(--bb-surface) 0 5px,var(--bb-page) 5px 6px);}
+  background:var(--bb-page);}
 .st-key-occupational-history .bb-history-month-heading {display:block; font-size:13px;}
 .st-key-occupational-history .bb-history-month-count {color:var(--bb-accent);}
 .st-key-occupational-history .bb-history-month-partial {
@@ -507,11 +544,34 @@ input, textarea {background:var(--bb-surface)!important;}
   display:inline-flex; align-items:center; gap:6px;}
 .st-key-occupational-history .bb-history-legend i {
   box-sizing:border-box; width:12px; height:12px; padding:0;}
-.st-key-occupational-history [class*="st-key-occupational-record-"] {
-  border-top:1px solid var(--bb-line); padding-top:8px;}
-.st-key-occupational-history [class*="st-key-occupational-record-"] .bb-compact {
-  font-family:Georgia,serif;}
-.st-key-occupational-history [class*="st-key-occupational-record-"] em {color:var(--bb-muted);}
+/* Occupational record table */
+.st-key-occupational-roster {gap:0!important;}
+.st-key-occupational-roster :is(.bb-record-header,[class*="st-key-occupational-record-"]) {
+  display:grid; grid-template-columns:minmax(0,1fr) 94px;
+  align-items:center; gap:10px; padding:6px 8px;}
+.st-key-occupational-roster .bb-record-header {
+  background:var(--bb-page); color:var(--bb-muted); font-size:12px; font-weight:650;
+  border-radius:5px 5px 0 0;}
+.st-key-occupational-roster [class*="st-key-occupational-record-"] {
+  min-height:46px; border-top:1px solid var(--bb-line); font-size:13px;}
+.st-key-occupational-roster [class*="st-key-occupational-record-"]:hover {
+  background:var(--bb-page);}
+.st-key-occupational-roster .bb-record-cells {
+  display:grid; align-items:center; gap:10px;
+  grid-template-columns:96px minmax(0,1fr) minmax(0,1.25fr)
+    68px minmax(0,1.6fr) minmax(0,1fr);}
+.st-key-occupational-roster .bb-record-cells > * {min-width:0; overflow-wrap:anywhere;}
+.st-key-occupational-roster .bb-record-number {text-align:right; font-variant-numeric:tabular-nums;}
+.st-key-occupational-roster .bb-record-actions {text-align:right;}
+.st-key-occupational-roster .bb-record-mobile-label {display:none;}
+@media (max-width:900px) {
+  .st-key-occupational-roster .bb-record-header {display:none;}
+  .st-key-occupational-roster .bb-record-cells {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));}
+  .st-key-occupational-roster .bb-record-mobile-label {
+    display:block; color:var(--bb-muted); font-size:11px; font-weight:650;}
+  .st-key-occupational-roster .bb-record-number {text-align:left;}
+}
 :is(.st-key-occupational-export,.st-key-unit-report-export) {
   padding:12px 16px; background:var(--bb-page);}
 :is(.st-key-occupational-export,.st-key-unit-report-export)
@@ -532,13 +592,13 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-intelligence .st-key-unit-metrics > [data-testid="stLayoutWrapper"] {
   min-width:0; width:100%;}
 .st-key-unit-intelligence [class*="st-key-unit-metric-"] {
-  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
-  border-radius:6px; padding:10px; gap:3px; height:100%; min-width:0;}
+  border:1px solid var(--bb-line); background:var(--bb-surface);
+  border-radius:6px; padding:10px 12px 6px; gap:2px; height:100%; min-width:0;}
 .st-key-unit-intelligence .bb-history-tile {
-  display:grid; grid-template-rows:minmax(2.6em,auto) auto minmax(4.5em,auto);
+  display:grid; grid-template-rows:minmax(16px,auto) auto minmax(18px,auto);
   align-content:start; border:0; padding:0;}
 .st-key-unit-intelligence .bb-history-tile .bb-label {line-height:1.25; margin:0;}
-.st-key-unit-intelligence .bb-history-tile .bb-history-value {font-size:27px; margin:0;}
+.st-key-unit-intelligence .bb-history-tile .bb-history-value {margin:0;}
 .st-key-unit-intelligence .bb-history-detail {line-height:1.25;}
 .st-key-unit-intelligence [class*="st-key-unit-metric-"] > :last-child {margin-top:auto;}
 .st-key-unit-intelligence :is(.bb-unit-view,button[kind="tertiary"]) {
@@ -577,8 +637,8 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-roster .bb-unit-cells > * {min-width:0; overflow-wrap:break-word; hyphens:auto;}
 .st-key-unit-roster :is(.bb-unit-table-header .bb-unit-cells > *, .bb-unit-num, .bb-unit-last) {
   white-space:nowrap;}
-.st-key-unit-roster .bb-unit-data {font-size:12px; line-height:1.25;}
-.st-key-unit-roster .bb-unit-name strong {display:block; font:700 13px/1.25 Georgia,serif;}
+.st-key-unit-roster .bb-unit-data {font-size:13px; line-height:1.25;}
+.st-key-unit-roster .bb-unit-name strong {display:block; font:650 13px/1.25 var(--bb-font);}
 .st-key-unit-roster .bb-unit-name small {display:block; color:var(--bb-muted); font-size:10px;}
 .st-key-unit-roster .bb-unit-name .bb-unit-section-narrow {display:none;}
 .st-key-unit-roster .bb-unit-num {text-align:right; font-variant-numeric:tabular-nums;}
@@ -587,11 +647,11 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-unit-roster [class*="st-key-unit-row-actions-"] button {
   font-size:11px; white-space:nowrap;}
 .st-key-unit-roster .bb-unit-pill {
-  display:inline-block; border-radius:9px; padding:2px 5px;
+  display:inline-block; border-radius:4px; padding:2px 5px;
   background:var(--bb-subtle); color:var(--bb-muted); font-size:11px; line-height:1.2;
   max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   vertical-align:middle;}
-.st-key-unit-roster .bb-unit-pill.review {color:#663E75; background:#F1EBF4;}
+.st-key-unit-roster .bb-unit-pill.review {color:var(--bb-review); background:#E8EDF1;}
 .st-key-unit-roster .bb-unit-pill.medical {color:var(--bb-followup); background:#F5EDE1;}
 .st-key-unit-roster .bb-unit-pill.urgent {color:var(--bb-urgent); background:#F6E7E7;}
 .st-key-unit-roster .bb-unit-pill.empty {background:transparent; padding:0;}
@@ -616,7 +676,7 @@ input, textarea {background:var(--bb-surface)!important;}
 :is(.st-key-resolve-workspace,.st-key-import-workspace) .bb-history-tiles {
   display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
 .st-key-import-workspace .bb-history-tile {
-  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border:1px solid var(--bb-line); background:var(--bb-surface);
   border-radius:5px; padding:10px;}
 .st-key-import-workspace .bb-history-value {font:600 24px Georgia,serif;}
 .st-key-resolve-comparison [class*="st-key-resolve-field-"] {
@@ -627,12 +687,364 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved); background:#E9F1EC;}
 .st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup); background:#F5EDE1;}
 .st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent); background:#F6E7E7;}
+/* Pass 2: shell polish. Style-only st.html/markdown blocks must not add layout gaps. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > style:only-child),
+[data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style:only-child) {
+  display:none!important;}
+.block-container, [data-testid="stMainBlockContainer"] {padding-top:0!important;}
+/* Single-line action labels only; list rows and calendar days keep their line breaks. */
+:is(.st-key-symptom-log, .st-key-log-action, .st-key-page-actions, .st-key-section-actions,
+  .st-key-resolve-create) button p,
+[data-testid="stDownloadButton"] button p {white-space:nowrap;}
+.st-key-page-header {padding:16px 0 12px;}
+.st-key-page-header [data-testid="stVerticalBlock"] {gap:2px;}
+.st-key-page-breadcrumbs {min-height:24px;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] a {padding:0 2px; min-height:24px;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] :is(p,span) {
+  font-size:12px!important; line-height:1.25; color:var(--bb-muted)!important;}
+.st-key-page-breadcrumbs [data-testid="stPageLink"] [data-testid="stIconMaterial"] {display:none;}
+.st-key-page-breadcrumbs .bb-crumb {color:var(--bb-muted);}
+.st-key-page-breadcrumbs [data-testid="stButton"] button:hover p {
+  color:var(--bb-accent); text-decoration:underline;}
+/* Case-review progress strip: steps reflect stored state only. */
+.bb-steps {display:flex; flex-wrap:wrap; gap:0; margin:0 0 4px; padding:0; list-style:none;
+  border:1px solid var(--bb-line); border-radius:6px; background:var(--bb-surface);
+  overflow:hidden;}
+.bb-steps li {flex:1 1 150px; display:flex; align-items:center; gap:8px; padding:10px 14px;
+  font-size:13px; color:var(--bb-muted); border-right:1px solid var(--bb-line); min-width:0;}
+.bb-steps li:last-child {border-right:0;}
+.bb-steps .bb-step-mark {flex:none; width:22px; height:22px; border-radius:50%;
+  display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:650;
+  border:1px solid var(--bb-line-strong); background:var(--bb-surface); color:var(--bb-muted);}
+.bb-steps .done {color:var(--bb-ink);}
+.bb-steps .done .bb-step-mark {background:var(--bb-approved); border-color:var(--bb-approved);
+  color:white;}
+.bb-steps .current {color:var(--bb-ink); font-weight:650; background:var(--bb-soft);
+  box-shadow:inset 0 -2px 0 var(--bb-accent);}
+.bb-steps .current .bb-step-mark {border-color:var(--bb-accent); color:var(--bb-accent);}
+.bb-steps .bb-step-state {display:block; font-size:11px; font-weight:400; color:var(--bb-muted);}
+/* Proposed change: Unknown -> documented value. */
+.bb-change {display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;}
+.bb-change .bb-before {color:var(--bb-muted); text-decoration:line-through;
+  text-decoration-color:#B9C0C6;}
+.bb-change .bb-after {font-weight:650; color:var(--bb-ink);}
+.bb-change .bb-arrow {color:var(--bb-muted);}
+.bb-summary-line {font-size:13px; color:var(--bb-muted); margin:2px 0 6px;}
+.bb-summary-line strong {color:var(--bb-ink); font-weight:650;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"] {
+  border-top:1px solid var(--bb-line); padding:8px 0;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"]:has([data-testid="stRadio"]) {
+  background:#FBF6F6; box-shadow:inset 3px 0 0 #E2BDBD; padding:8px 8px;}
+.bb-table-head {font-size:11px; font-weight:650; letter-spacing:.04em; text-transform:uppercase;
+  color:var(--bb-muted);}
+/* Import groups and compact record rows. */
+.bb-group-title {display:flex; align-items:center; gap:8px; margin:12px 0 4px;
+  font-size:14px; font-weight:650;}
+[class*="st-key-import-record-"] {border:1px solid var(--bb-line); border-radius:6px;
+  background:var(--bb-surface); padding:10px 14px; gap:2px!important;}
+[class*="st-key-import-record-needs_attention-"] {box-shadow:inset 3px 0 0 var(--bb-followup);}
+.bb-record-meta {font-size:12px; color:var(--bb-muted);}
+/* Version timeline for record history. */
+.bb-version {position:relative; padding:0 0 4px 22px;}
+.bb-version::before {content:""; position:absolute; left:6px; top:6px; bottom:-10px;
+  border-left:1px solid var(--bb-line-strong);}
+.bb-version::after {content:""; position:absolute; left:2px; top:5px; width:9px; height:9px;
+  border-radius:50%; background:var(--bb-surface); border:2px solid var(--bb-review);}
+.bb-version.superseded {opacity:.78;}
+.bb-version.current::after {background:var(--bb-approved); border-color:var(--bb-approved);}
+.bb-version .bb-version-title {font-weight:650; font-size:14px;}
+.bb-version .bb-version-meta {font-size:12px; color:var(--bb-muted);}
+.bb-success {border:1px solid #BFD3C6; background:#F1F6F3; border-radius:6px; padding:12px 16px;
+  color:var(--bb-ink); font-size:14px;}
+.bb-success strong {color:var(--bb-approved);}
+.bb-change-table {width:100%; border-collapse:collapse; font-size:13px; margin:6px 0 10px;}
+.bb-change-table th {text-align:left; font-size:11px; font-weight:650; text-transform:uppercase;
+  letter-spacing:.04em; color:var(--bb-muted); border-bottom:1px solid var(--bb-line);
+  padding:6px 8px;}
+.bb-change-table td {border-bottom:1px solid var(--bb-line); padding:7px 8px;}
+.st-key-surface-person-insights [class*="st-key-attention-band-"] {padding:8px 12px!important;}
+.st-key-surface-person-insights [class*="st-key-attention-band-"] p {margin:0; font-size:14px;}
+.st-key-resolve-workspace, .st-key-import-workspace {
+  border:0!important; background:transparent!important; padding:0!important;
+  box-shadow:none!important;}
+.bb-doc-legend {font-size:12px; color:var(--bb-muted); margin:4px 0;}
+/* Final polish */
+[data-testid="stHeaderActionElements"], h1 a[href^="#"], h2 a[href^="#"], h3 a[href^="#"] {
+  display:none!important;}
+[class*="st-key-nav-item-inbox-"] {position:relative;}
+[class*="st-key-nav-item-inbox-"] [data-testid="stPageLink"] a {padding-right:34px;}
+[class*="st-key-nav-item-inbox-"] [data-testid="stElementContainer"]:has(.bb-nav-count) {
+  position:absolute; right:8px; top:50%; transform:translateY(-50%); width:auto!important;
+  pointer-events:none;}
+.bb-nav-count {display:inline-block; min-width:18px; padding:0 5px; border-radius:9px;
+  background:var(--bb-accent); color:white; font-size:11px; font-weight:650; line-height:18px;
+  text-align:center; font-variant-numeric:tabular-nums;}
+[class*="st-key-ask-workspace-"] {margin:0; padding:20px; gap:10px;}
+[class*="st-key-ask-workspace-"] h3 {font-size:17px!important; padding:0!important;}
+[class*="st-key-ask-results-"] {background:var(--bb-surface); border:1px solid var(--bb-line);
+  border-radius:6px; padding:20px; margin-top:16px;}
+.st-key-surface-attention [class*="st-key-listrow-"] [data-testid="stButton"] button {
+  padding-top:8px; padding-bottom:8px;}
+.st-key-surface-attention [class*="st-key-listrow-"] button p {line-height:1.4;}
+.st-key-surface-attention [class*="st-key-listrow-"] button p strong {font-size:14px;}
+[class*="st-key-surface-"] {padding:16px 20px;}
+@media (max-width:850px) {[class*="st-key-surface-"] {padding:16px;}}
+.st-key-unit-intelligence .bb-unit-finding-detail {line-height:1.35;}
+.st-key-unit-intelligence [class*="st-key-unit-documentation-"] {padding:6px 12px;}
+.st-key-unit-report-export {gap:2px;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] button p {
+  font-size:12px!important; font-weight:600;}
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] :is(.bb-unit-view,button) {padding:0;}
+.st-key-unit-report-export [data-testid="stCaptionContainer"] p {
+  text-align:right; font-size:12px; margin:0;}
+.st-key-review-queue {gap:0!important; background:var(--bb-surface);
+  border:1px solid var(--bb-line); border-radius:6px; padding:4px 12px;}
+.st-key-review-queue :is([class*="st-key-review-queue-row-"],.bb-queue-header) {
+  display:grid; grid-template-columns:minmax(0,1fr) 112px; align-items:center; gap:8px;
+  padding:8px 4px;}
+.st-key-review-queue [class*="st-key-review-queue-row-"] {
+  border-top:1px solid var(--bb-line); min-height:52px;}
+.st-key-review-queue [class*="st-key-review-queue-row-"]:hover {background:var(--bb-page);}
+.st-key-review-queue .bb-queue-header {color:var(--bb-muted); font-size:11px; font-weight:650;
+  text-transform:uppercase; letter-spacing:.04em;}
+.bb-queue-cells {display:grid; align-items:center; gap:12px;
+  grid-template-columns:96px minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.5fr) 190px;}
+.bb-queue-cells > * {min-width:0; overflow-wrap:break-word;}
+.bb-queue-data {font-size:13px; line-height:1.35;}
+.bb-queue-record strong {display:block; font-weight:650;}
+.bb-queue-record small, .bb-queue-source {color:var(--bb-muted); font-size:12px;}
+.bb-queue-record small {display:block;}
+.bb-queue-date {font-variant-numeric:tabular-nums; white-space:nowrap;}
+.bb-queue-action {text-align:right;}
+.st-key-review-queue [class*="st-key-review-queue-row-"] [data-testid="stButton"] {
+  display:flex; justify-content:flex-end;}
+.st-key-review-queue button[kind="tertiary"] {color:var(--bb-accent); font-weight:600;}
+.st-key-review-queue button[kind="tertiary"] p {
+  font-size:13px; white-space:nowrap; color:var(--bb-accent); font-weight:600;}
+@media (max-width:900px) {
+  .bb-queue-cells {grid-template-columns:88px minmax(0,1fr) minmax(0,1fr);}
+  .bb-queue-cells > :nth-child(3), .bb-queue-cells > :nth-child(4) {display:none;}
+}
+.st-key-evidence-map {border:1px solid var(--bb-line); border-radius:6px;
+  background:var(--bb-surface); padding:12px 16px; gap:6px;}
+.st-key-evidence-map [data-testid="stMermaidChart"] {background:var(--bb-surface);}
+/* Field-record identity: warm paper, ledger calendar, record typography. */
+html, body, [data-testid="stApp"] {font-size:15px; -webkit-font-smoothing:antialiased;}
+p, li, label, input, textarea, button {font-feature-settings:"tnum" 1, "lnum" 1;}
+.bb-id, code.bb-id {font-family:var(--bb-mono)!important; font-size:.86em; letter-spacing:-.01em;
+  color:var(--bb-ink); background:transparent; padding:0;}
+small.bb-id {color:var(--bb-muted);}
+.st-key-page-header h1 {font-size:30px!important; font-weight:700!important;
+  letter-spacing:-.02em;}
+.st-key-page-header {border-bottom:1px solid var(--bb-line); margin-bottom:12px;
+  padding-bottom:14px!important;}
+.bb-eyebrow {font-size:11px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--bb-accent); margin:0 0 2px;}
+.bb-section-title {font-size:15px!important; font-weight:700!important; letter-spacing:.005em;}
+/* Paper surfaces: square-ish corners, warm hairline, a faint lift instead of a shadow card. */
+.st-key-proposed-draft, .st-key-decision-summary, .st-key-approval-summary,
+[class*="st-key-surface-"], .st-key-ai-workspace, [class*="st-key-ask-workspace-"],
+[class*="st-key-ask-results-"], .st-key-review-queue, .st-key-evidence-map,
+.st-key-unit-intelligence [class*="st-key-unit-metric-"] {
+  border-radius:4px!important; box-shadow:0 1px 0 rgba(36,39,43,.05);}
+[class*="st-key-surface-"] :is(h2.bb-section-title) {padding-bottom:6px!important;}
+.st-key-surface-org-day, .st-key-surface-person-day {border-top:3px solid var(--bb-accent);}
+/* Metric tiles: label, a confident figure, one line of context. */
+.st-key-unit-intelligence .bb-history-value {font-size:28px; font-weight:650;
+  letter-spacing:-.02em; line-height:1.15;}
+.bb-label {letter-spacing:.06em;}
+/* Ledger calendar: a dated grid with hairline rows, numbers set like a paper diary. */
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stHorizontalBlock"] {gap:0!important;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] {
+  border-top:1px solid var(--bb-line); padding:3px;}
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stColumn"]:not(:last-child)
+  [class*="st-key-day-"] {border-right:1px solid var(--bb-subtle);}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button {
+  width:100%!important; height:46px; min-height:46px; border-radius:3px;
+  align-items:flex-start; justify-content:flex-start; padding:4px 7px;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button > div {
+  justify-content:flex-start; width:100%;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p {
+  text-align:left; font-size:14px; font-weight:500; padding-top:0; height:auto;
+  line-height:1.25;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p::after {display:none;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"] button p span {
+  font-size:11px; letter-spacing:2px;}
+:is(.st-key-cal-org,.st-key-cal-person) button[kind="primary"] {
+  background:var(--bb-accent)!important;}
+:is(.st-key-cal-org,.st-key-cal-person) button[kind="primary"]:hover {
+  background:var(--bb-accent-hover)!important;}
+:is(.st-key-cal-org,.st-key-cal-person) [class*="st-key-day-"][class*="-today"]
+  button:not([kind="primary"]) {outline:0; box-shadow:inset 0 0 0 1px var(--bb-accent);}
+:is(.st-key-cal-org,.st-key-cal-person) button:focus-visible {
+  outline:2px solid var(--bb-accent)!important; outline-offset:1px;}
+.bb-weekday {font-size:11px; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
+  text-align:left; padding:0 10px 6px; color:var(--bb-muted);}
+.bb-month {font-size:20px; font-weight:700; letter-spacing:-.01em;}
+.bb-month .bb-year {font-family:var(--bb-mono); font-size:15px; font-weight:500;
+  color:var(--bb-muted); margin-left:6px;}
+:is(.st-key-cal-org,.st-key-cal-person) [data-testid="stCaptionContainer"] {
+  border-top:1px solid var(--bb-line); padding-top:8px;}
+/* Focus is always visible for keyboard users. */
+button:focus-visible, a:focus-visible, [role="tab"]:focus-visible {
+  outline:2px solid var(--bb-accent)!important; outline-offset:2px;}
+/* Review queue and record history read as a register. */
+.st-key-review-queue .bb-queue-header, .st-key-unit-roster .bb-unit-table-header {
+  background:var(--bb-subtle);}
+.bb-version .bb-version-title {font-size:14px;}
+[data-testid="stMermaidChart"] img {filter:none;}
 </style>
 """
 
 
 def install() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
+
+
+def page_layout(mode: Literal["wide", "focused"]) -> None:
+    """Set the page's readable width while preserving the common shell and gutters."""
+    width = {"wide": 1360, "focused": 960}[mode]
+    nav = (
+        ".st-key-app-nav{width:min(1312px,calc(100vw - 64px))!important;"
+        "max-width:none!important;left:50%;transform:translateX(-50%)}"
+        if mode == "focused"
+        else ""
+    )
+    st.html(f"<style>.block-container{{max-width:{width}px!important}}{nav}</style>")
+
+
+@contextmanager
+def layout_columns(key: str, weights: Sequence[float]) -> Iterator[list[DeltaGenerator]]:
+    with st.container(key=f"layout-split-{key}"):
+        yield st.columns(weights, gap="medium")
+
+
+def page_header(
+    title: str,
+    subtitle: str | None = None,
+    *,
+    breadcrumb: Sequence[tuple[str, Callable[[], None] | StreamlitPage | None]] = (),
+    actions: Callable[[], None] | None = None,
+    avatar: str | None = None,
+    eyebrow: str | None = None,
+) -> None:
+    with st.container(key="page-header"):
+        if breadcrumb:
+            with st.container(key="page-breadcrumbs", horizontal=True, vertical_alignment="center"):
+                for index, (name, target) in enumerate(breadcrumb):
+                    if index:
+                        st.markdown(
+                            '<span class="bb-crumb">/</span>',
+                            unsafe_allow_html=True,
+                            width="content",
+                        )
+                    if callable(target):
+                        if st.button(
+                            markdown_text(name), key=f"page-crumb-{index}", type="tertiary"
+                        ):
+                            target()
+                    elif target is not None:
+                        st.page_link(target, label=markdown_text(name))
+                    else:
+                        st.markdown(
+                            f'<span class="bb-crumb">{escape(name)}</span>',
+                            unsafe_allow_html=True,
+                            width="content",
+                        )
+        with st.container(key="page-title-line", horizontal=True, vertical_alignment="center"):
+            with st.container(horizontal=True, vertical_alignment="center", width="content"):
+                if avatar:
+                    profile(avatar)
+                with st.container(width="content"):
+                    if eyebrow:
+                        st.markdown(
+                            f'<div class="bb-eyebrow">{escape(eyebrow)}</div>',
+                            unsafe_allow_html=True,
+                        )
+                    st.markdown(f"<h1>{escape(title)}</h1>", unsafe_allow_html=True)
+                    if subtitle:
+                        compact_line(subtitle, muted=True)
+            if actions is not None:
+                with st.container(
+                    key="page-actions",
+                    horizontal=True,
+                    horizontal_alignment="right",
+                    width="content",
+                ):
+                    actions()
+
+
+def section_title(
+    title: str, *, anchor: str | None = None, action: Callable[[], None] | None = None
+) -> None:
+    identifier = f' id="{escape(anchor)}"' if anchor else ""
+    markup = f'<h2 class="bb-section-title"{identifier}>{escape(title)}</h2>'
+    if action is None:
+        st.markdown(markup, unsafe_allow_html=True)
+    else:
+        with st.container(key="section-title-line", horizontal=True, vertical_alignment="center"):
+            st.markdown(markup, unsafe_allow_html=True, width="content")
+            with st.container(key="section-actions", width="content"):
+                action()
+
+
+def status_tag(text: str, tone: str = "") -> str:
+    return f'<span class="bb-status-tag {escape(tone)}">{escape(text)}</span>'
+
+
+RESOLUTION_STEPS = (
+    "Documentation gap",
+    "Supplemental evidence",
+    "Proposed correction",
+    "Human review",
+    "Approved",
+)
+
+
+def resolution_progress(
+    *,
+    gap: bool,
+    evidence: bool,
+    in_review: bool,
+    approved: bool,
+) -> tuple[tuple[str, str], ...]:
+    """Step states derived from stored facts only; a later step is never shown done early.
+
+    The proposal step completes only when a correction draft exists, and human review completes
+    only when that correction is approved.
+    """
+    reached = (gap, evidence, in_review, approved, approved)
+    if approved:
+        return tuple((name, "done") for name in RESOLUTION_STEPS)
+    done = 0
+    while done < len(reached) and reached[done]:
+        done += 1
+    return tuple(
+        (name, "done" if index < done else "current" if index == done else "todo")
+        for index, name in enumerate(RESOLUTION_STEPS)
+    )
+
+
+def progress_strip_html(steps: Sequence[tuple[str, str]]) -> str:
+    labels = {"done": "Complete", "current": "Current step", "todo": "Not started"}
+    items = "".join(
+        f'<li class="{escape(state)}"><span class="bb-step-mark" aria-hidden="true">'
+        f"{'&#10003;' if state == 'done' else index}</span><span>{escape(name)}"
+        f'<span class="bb-step-state">{labels[state]}</span></span></li>'
+        for index, (name, state) in enumerate(steps, start=1)
+    )
+    return f'<ol class="bb-steps" aria-label="Resolution progress">{items}</ol>'
+
+
+def change_html(before: str, after: str) -> str:
+    """A proposed or approved value change, readable without colour."""
+    if before == after:
+        return f'<span class="bb-change"><span class="bb-after">{escape(after)}</span></span>'
+    return (
+        f'<span class="bb-change"><span class="bb-before">{escape(before)}</span>'
+        f'<span class="bb-arrow" aria-label="changes to">&rarr;</span>'
+        f'<span class="bb-after">{escape(after)}</span></span>'
+    )
 
 
 def surface(key: str):
@@ -653,6 +1065,7 @@ def profile(name: str) -> None:
         f'<div class="bb-avatar" aria-hidden="true" '
         f'style="background:{background};color:{foreground}">{escape(initials)}</div>',
         unsafe_allow_html=True,
+        width="content",
     )
 
 
@@ -666,13 +1079,6 @@ def empty_state() -> None:
             "will appear here.</p>",
             unsafe_allow_html=True,
         )
-
-
-def brand(title: str = "BlastBridge") -> None:
-    st.markdown(
-        f'<div class="bb-brand"><h1>{escape(title)}</h1></div>',
-        unsafe_allow_html=True,
-    )
 
 
 def analysis_date(selected: date | None = None) -> date:
@@ -875,11 +1281,47 @@ def import_finding_text(finding: ImportFinding, values: Mapping[int, Mapping[str
 
 def summary_tile_html(label: str, value: str, detail: str) -> str:
     """Render a tile using escaped labels and values."""
+    value_style = "bb-history-value" if value.isdecimal() else "bb-history-value is-text"
     return (
         f'<div class="bb-history-tile"><div class="bb-label">{escape(label)}</div>'
-        f'<div class="bb-history-value">{escape(one_line(value))}</div>'
+        f'<div class="{value_style}">{escape(one_line(value))}</div>'
         f'<div class="bb-history-detail">{escape(detail)}</div></div>'
     )
+
+
+_RECORD_COLUMNS = ("Date", "Weapon", "Role / crew", "Count", "Provenance", "Evidence")
+OCCUPATIONAL_RECORD_HEADER = (
+    '<div class="bb-record-header"><div class="bb-record-cells">'
+    + "".join(
+        f'<span class="bb-record-number">{title}</span>'
+        if title == "Count"
+        else f"<span>{title}</span>"
+        for title in _RECORD_COLUMNS
+    )
+    + '</div><span class="bb-record-actions">Actions</span></div>'
+)
+
+
+def occupational_record_cells(record: HistoryRecord, provenance: str) -> str:
+    """Display an approved participation record as safe responsive table cells."""
+    count = (
+        status_tag("Unknown", "unknown")
+        if record.physical_event_count is None
+        else str(record.physical_event_count)
+    )
+    values = (
+        record.event_date.strftime("%d %b %Y"),
+        escape(one_line(record.weapon_name)),
+        escape(one_line(f"{human_label(record.participation_role)} · {record.crew_name}")),
+        count,
+        escape(one_line(provenance)),
+        escape(", ".join(record.evidence_refs)),
+    )
+    cells = []
+    for title, value in zip(_RECORD_COLUMNS, values, strict=True):
+        css = ' class="bb-record-number"' if title == "Count" else ""
+        cells.append(f'<div{css}><span class="bb-record-mobile-label">{title}</span>{value}</div>')
+    return f'<div class="bb-record-cells">{"".join(cells)}</div>'
 
 
 def occupational_summary_html(
@@ -1010,6 +1452,28 @@ UNIT_PERSONNEL_HEADER_HTML = (
 )
 
 
+REVIEW_QUEUE_HEADER_HTML = (
+    '<div class="bb-queue-header"><div class="bb-queue-cells">'
+    "<span>Date</span><span>Training record</span><span>Crew</span><span>Source</span>"
+    '<span>Status</span></div><span class="bb-queue-action">Action</span></div>'
+)
+
+
+def review_queue_cells_html(
+    *, event_date: date, record: str, record_id: str, crew: str, source: str, status: str
+) -> str:
+    """One review-queue row; every value is escaped and comes from the stored draft."""
+    return (
+        '<div class="bb-queue-cells bb-queue-data">'
+        f'<span class="bb-queue-date">{event_date:%d %b %Y}</span>'
+        f'<span class="bb-queue-record"><strong>{escape(one_line(record))}</strong>'
+        f'<small class="bb-id">{escape(one_line(record_id))}</small></span>'
+        f"<span>{escape(one_line(crew))}</span>"
+        f'<span class="bb-queue-source">{escape(one_line(source))}</span>'
+        f"<span>{status_tag(status, 'review')}</span></div>"
+    )
+
+
 def unit_person_cells_html(row: PersonnelRow) -> str:
     """Format compact display cells while preserving full status labels in tooltips."""
     pattern, followup = row.pattern_status, row.followup_state
@@ -1080,18 +1544,37 @@ def attention_tone(status: ReadinessStatus) -> str:
     }[status]
 
 
-def navigation(pages: dict, current_page: str, pending_count: int) -> None:
+def navigation(pages: dict, current_page: str, pending_count: int, analysis_date: date) -> None:
     active = navigation_section(current_page)
-    with st.container(key="app-nav"):
-        for column, key, title in zip(
-            st.columns(4),
+    with st.container(key="app-nav", horizontal=True, wrap=True, vertical_alignment="center"):
+        st.markdown(
+            '<span class="bb-app-wordmark">BlastBridge</span>',
+            unsafe_allow_html=True,
+            width="content",
+        )
+        for key, title in zip(
             ("dashboard", "unit", "history", "inbox"),
-            ("Home", "Unit", "People", review_badge(pending_count)),
+            ("Home", "Unit", "People", "Review"),
             strict=True,
         ):
-            with column:
-                with st.container(key=f"nav-item-{key}-{'active' if key == active else 'idle'}"):
-                    st.page_link(pages[key], label=title)
+            with st.container(
+                key=f"nav-item-{key}-{'active' if key == active else 'idle'}", width="content"
+            ):
+                st.page_link(pages[key], label=title)
+                if key == "inbox" and pending_count > 0:
+                    # The count sits beside the label; the link text stays "Review".
+                    st.markdown(
+                        f'<span class="bb-nav-count" title="{pending_count} training '
+                        f'{"draft" if pending_count == 1 else "drafts"} awaiting approval">'
+                        f"{pending_count}</span>",
+                        unsafe_allow_html=True,
+                    )
+        with st.container(key="app-disclosure", width="content"):
+            st.markdown(
+                '<span class="bb-app-disclosure">Fictional demonstration data · '
+                f"Analysis date {analysis_date:%d %b %Y}</span>",
+                unsafe_allow_html=True,
+            )
 
 
 def demo_details(note: str) -> None:
@@ -1236,9 +1719,17 @@ def markdown_text(value: str) -> str:
     return re.sub(r"(?i)\bwww\.", lambda match: match.group()[:3] + "\\.", value)
 
 
+_RECORD_ID = re.compile(r"\b(?:EVT|RANGE|SYM)-[A-Z0-9][A-Z0-9-]*\b")
+
+
+def mono_ids(text: str) -> str:
+    """Escape text, then set record identifiers in the monospaced record face."""
+    return _RECORD_ID.sub(lambda match: f'<span class="bb-id">{match.group()}</span>', escape(text))
+
+
 def compact_line(text: str, *, muted: bool = False) -> None:
     style = "bb-compact muted" if muted else "bb-compact"
-    st.markdown(f'<div class="{style}">{escape(one_line(text))}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="{style}">{mono_ids(one_line(text))}</div>', unsafe_allow_html=True)
 
 
 def analyst_activity(lines: list[str]) -> None:

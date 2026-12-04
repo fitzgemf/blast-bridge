@@ -197,13 +197,15 @@ def evidence_map(
         review = node(["Human Review", "Required before recording"], "review")
         edge(reconstruction, review, "requires review")
     lines += [
-        "    classDef source fill:#f4f1ed,stroke:#9b9692,color:#302b30",
-        "    classDef participant fill:#faf8f5,stroke:#b6aaa8,color:#40333e",
-        "    classDef fact fill:#faf8f5,stroke:#b6aaa8,color:#40333e",
-        "    classDef shared fill:#f5e8ee,stroke:#a45b7c,color:#592d47",
-        "    classDef proposal fill:#eee8f5,stroke:#8a6b9b,color:#493254",
-        "    classDef unknown fill:#f0efed,stroke:#aaa5a1,color:#615b60",
-        "    classDef conflict fill:#f6eee1,stroke:#b59a6c,color:#665136",
-        "    classDef review fill:#eadce9,stroke:#794a76,stroke-width:2px,color:#472641",
+        # Field-record palette: paper sources, slate proposals, burgundy for the human step.
+        # Unknown is dashed and conflict red-outlined, and each node also says so in words.
+        "    classDef source fill:#fdfcf9,stroke:#52687a,stroke-width:1.5px,color:#24272b",
+        "    classDef participant fill:#f3f1ed,stroke:#b9b2a7,color:#3a3f44",
+        "    classDef fact fill:#f3f1ed,stroke:#b9b2a7,color:#3a3f44",
+        "    classDef shared fill:#f1e9ea,stroke:#663845,color:#4a2731",
+        "    classDef proposal fill:#eef1f4,stroke:#52687a,color:#33424f",
+        "    classDef unknown fill:#fdfcf9,stroke:#a88a5a,stroke-dasharray:4 3,color:#6b5530",
+        "    classDef conflict fill:#f7ecec,stroke:#aa3939,stroke-width:1.5px,color:#7a2a2a",
+        "    classDef review fill:#663845,stroke:#4a2731,stroke-width:2px,color:#fdfcf9",
     ]
     return "\n".join(lines)

@@ -9,12 +9,13 @@ Works offline with no API key. Before you start: **Home → Demo / Advanced → 
 
 | # | Time | Click | Say |
 |---|---|---|---|
-| 1 | 0:00 | **Unit → Documentation quality → Unknown activity count → View details** | "Leadership sees the gaps first. Three approved range days are missing a launcher's activity count. Unknown is not zero." |
-| 2 | 0:10 | **Resolve** on 23 Jun 2026 (EVT-DEMO-03) → **Import external records → Use fictional sample file** | "The range control system has records too. BlastBridge previews the import: four records, three ready, one needs attention because a name doesn't match the roster. Nothing is approved here." |
-| 3 | 0:22 | **Create 3 review drafts → Resolve EVT-DEMO-03** | "Original says Unknown, the supplemental record says 10, and the proposal shows exactly where that value came from." |
-| 4 | 0:34 | **Create correction draft → Approve correction** | "A person approves. The original isn't overwritten: it's kept as superseded evidence, and the record history shows the change and its source." |
-| 5 | 0:45 | **View Reese Calder → Occupational history** (or Unit → Reese Calder → History) | "Reese's history now has six known counts and one Unknown, and the unit's Unknown-count finding dropped from three to two. Same events, no double counting." |
-| 6 | 0:53 | **Export → Download PDF report** (or Unit → documentation report) | "And it's shareable: a readable report and versioned JSON from the same data. From fragmented records to a reviewed history another authorized system could use." |
+| 1 | 0:00 | **Unit** → Documentation quality → **Review 3 records** | "Leadership sees the gaps first. Three approved range days are missing a launcher's activity count. Unknown is not zero." |
+| 2 | 0:08 | **Resolve** on 23 Jun 2026 (EVT-DEMO-03) | "The original record, the missing count, and a progress strip showing where this case stands." |
+| 3 | 0:15 | **Import external records → Use fictional sample file** | "The range control system has its own records. Four received, three ready, one needs attention because a name doesn't match the roster. Nothing is approved here." |
+| 4 | 0:25 | **Create 3 review drafts → Continue resolving EVT-DEMO-03** | "Original says Unknown, the supplemental record says 10. The proposal shows Unknown → 10 and which source supports it." |
+| 5 | 0:35 | **Create correction draft → Approve correction** | "A person approves. The original isn't overwritten: it's kept as superseded evidence, and the record history shows exactly what changed." |
+| 6 | 0:45 | Affected personnel → Reese Calder → **Occupational history** | "Reese's history now has six known counts and one Unknown. The unit's Unknown-count finding drops from three to two. No double counting." |
+| 7 | 0:53 | **Export → Download PDF report** | "And it's shareable: a readable report and versioned JSON from the same data. From fragmented records to a reviewed history another authorized system could use." |
 
 Conflict example for Q&A: after the import, **Unit → Possible shared event → Resolve** (EVT-DEMO-06):
 the range record says 9 launches, the original says 10; BlastBridge blocks the correction until a person
