@@ -120,8 +120,10 @@ from blastbridge.product.models import (
     provenance_text,
 )
 from blastbridge.product.occupational_history import (
+    HistoryFilters,
     OccupationalHistory,
     build_person_history,
+    filter_history,
     history_json,
     trailing_period,
 )
@@ -146,7 +148,7 @@ from blastbridge.product.readiness import (
     ReadinessStatus,
     assess_readiness,
 )
-from blastbridge.product.report_pdf import render_history_pdf
+from blastbridge.product.report_pdf import render_history_pdf, render_unit_report_pdf
 from blastbridge.product.review_flow import (
     APPROVED_STATUS,
     DRAFT_STATUS,
@@ -172,6 +174,7 @@ from blastbridge.product.unit_overview import (
     build_unit_overview,
     sections,
 )
+from blastbridge.product.unit_report import build_unit_report, unit_report_json
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = Path(
@@ -3584,6 +3587,35 @@ def unit_personnel(overview: UnitOverview) -> None:
             unit_person_row(row)
 
 
+def unit_report_export(overview: UnitOverview) -> None:
+    report = build_unit_report(overview, conn=CONN, generated_on=date.today())
+    period = report.period
+    scope = "".join(char.lower() if char.isalnum() else "-" for char in report.scope_label)
+    filename = f"blastbridge-unit-documentation-{scope}-{period.start}-{period.end}"
+    with st.container(key="unit-report-export", border=True):
+        st.markdown("### Export")
+        st.caption(
+            f"{report.scope_label} · {period.start:%d %b %Y} to {period.end:%d %b %Y} "
+            f"({period.months} months)"
+        )
+        with st.container(horizontal=True):
+            st.download_button(
+                "Download documentation report (PDF)",
+                render_unit_report_pdf(report),
+                file_name=f"{filename}.pdf",
+                mime="application/pdf",
+                type="primary",
+                on_click="ignore",
+            )
+            st.download_button(
+                "JSON",
+                unit_report_json(report),
+                file_name=f"{filename}.json",
+                mime="application/json",
+                on_click="ignore",
+            )
+
+
 def unit_intelligence() -> None:
     with st.container(key="unit-intelligence"):
         ui.brand("Unit Intelligence")
@@ -3628,6 +3660,7 @@ def unit_intelligence() -> None:
         unit_metrics(overview)
         unit_activity(overview.activity)
         unit_documentation(overview, assessments)
+        unit_report_export(overview)
         unit_personnel(overview)
         with st.expander("About these figures"):
             for limitation in overview.limitations:
@@ -3739,7 +3772,8 @@ def occupational_documentation(history: OccupationalHistory) -> None:
 def occupational_records(history: OccupationalHistory, provenance: Mapping[str, str]) -> None:
     st.markdown("### Records")
     if not history.records:
-        st.caption("No approved records available in this reporting period.")
+        subject = "matching approved" if history.filters else "approved"
+        st.caption(f"No {subject} records available in this reporting period.")
     for record in reversed(history.records):
         with st.container(key=f"occupational-record-{record.event_id}"):
             details, action = st.columns([4, 1], vertical_alignment="center")
@@ -3761,6 +3795,61 @@ def occupational_records(history: OccupationalHistory, provenance: Mapping[str, 
             with action, st.container(horizontal=True, horizontal_alignment="right"):
                 if st.button("Open record", key=f"occupational-open-{record.event_id}"):
                     open_review(record.event_id)
+
+
+def clear_history_filters(keys: tuple[str, ...]) -> None:
+    for key in keys:
+        st.session_state[key] = None
+
+
+def occupational_filter_controls(
+    history: OccupationalHistory, weapon_names: Mapping[str, str]
+) -> OccupationalHistory:
+    keys = tuple(
+        f"history-filter-{history.person.person_id}-{field}"
+        for field in ("weapon", "role", "count", "source")
+    )
+    roles = sorted({record.participation_role for record in history.records})
+    sources = sorted({record.intake_source for record in history.records})
+    with st.container(key="occupational-filters", horizontal=True, wrap=True):
+        weapon = st.selectbox(
+            "Weapon system",
+            (None, *sorted(weapon_names, key=weapon_names.__getitem__)),
+            format_func=lambda value: weapon_names.get(value, value) if value else "All",
+            key=keys[0],
+        )
+        role = st.selectbox(
+            "Participation role",
+            (None, *roles),
+            format_func=lambda value: label(value) if value else "All",
+            key=keys[1],
+        )
+        count = st.selectbox(
+            "Activity count",
+            (None, "known", "unknown"),
+            format_func=lambda value: value.capitalize() if value else "All",
+            key=keys[2],
+        )
+        source = st.selectbox(
+            "Record source",
+            (None, *sources),
+            format_func=lambda value: label(value) if value else "All",
+            key=keys[3],
+        )
+    selected = HistoryFilters(
+        weapon_system_id=weapon, participation_role=role, activity_count=count, intake_source=source
+    )
+    view = filter_history(history, selected)
+    if selected.active:
+        filters = " · ".join(selected.labels(weapon_names))
+        with st.container(key="occupational-filter-banner", horizontal=True, border=True):
+            ui.compact_line(
+                f"Filtered view: {len(view.records)} of {len(history.records)} records · {filters}"
+            )
+            st.button(
+                "Clear filters", type="tertiary", on_click=clear_history_filters, args=(keys,)
+            )
+    return view
 
 
 def occupational_history() -> None:
@@ -3790,23 +3879,39 @@ def occupational_history() -> None:
         )
         period = trailing_period(ANALYSIS_AS_OF, months)
         history = build_person_history(CONN, person_id, period=period, generated_on=date.today())
+        weapon_names = {record.weapon_system_id: record.weapon_name for record in history.records}
+        view = occupational_filter_controls(history, weapon_names)
+        is_filtered = view.filters is not None
         st.markdown(
-            ui.occupational_summary_html(history.summary, history.period.end),
+            ui.occupational_summary_html(view.summary, view.period.end, filtered=is_filtered),
             unsafe_allow_html=True,
         )
         provenance = {
             record.event_id: history_record_provenance(
                 record.event_id, record.intake_source, record.provenance
             )
-            for record in history.records
+            for record in view.records
         }
-        occupational_timeline(history, provenance)
-        occupational_documentation(history)
-        occupational_records(history, provenance)
+        occupational_timeline(view, provenance)
+        occupational_documentation(view)
+        occupational_records(view, provenance)
 
         filename = f"blastbridge-occupational-history-{person_id}-{history.period.end}"
         with st.container(key="occupational-export", border=True):
             st.markdown("### Export")
+            export_history = history
+            if is_filtered:
+                export_scope = st.radio(
+                    "Export scope",
+                    ("Export filtered view", "Export full period"),
+                    horizontal=True,
+                    key=f"occupational-export-scope-{person_id}",
+                )
+                if export_scope == "Export filtered view":
+                    export_history = view
+                    filename += "-filtered"
+            else:
+                st.caption("Full-period export")
             st.caption(
                 f"Report generated: {history.generated_on:%d %b %Y} · "
                 f"Records through: {history.period.end:%d %b %Y} (analysis date)"
@@ -3814,7 +3919,7 @@ def occupational_history() -> None:
             with st.container(horizontal=True, wrap=True):
                 st.download_button(
                     "Download PDF report",
-                    data=render_history_pdf(history),
+                    data=render_history_pdf(export_history),
                     file_name=f"{filename}.pdf",
                     mime="application/pdf",
                     on_click="ignore",
@@ -3822,7 +3927,7 @@ def occupational_history() -> None:
                 )
                 st.download_button(
                     "Download JSON",
-                    data=history_json(history),
+                    data=history_json(export_history),
                     file_name=f"{filename}.json",
                     mime="application/json",
                     on_click="ignore",
@@ -3830,7 +3935,7 @@ def occupational_history() -> None:
                 )
             st.caption(
                 "Both files are generated from the same report. "
-                f"JSON schema {history.schema_id} v{history.schema_version}."
+                f"JSON schema {export_history.schema_id} v{export_history.schema_version}."
             )
 
 

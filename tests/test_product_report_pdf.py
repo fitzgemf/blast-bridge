@@ -9,8 +9,10 @@ import pytest
 
 from blastbridge.product import store
 from blastbridge.product.occupational_history import (
+    HistoryFilters,
     OccupationalHistory,
     build_person_history,
+    filter_history,
     trailing_period,
 )
 from blastbridge.product.report_pdf import render_history_pdf
@@ -19,6 +21,13 @@ from blastbridge.product.seed import DEMO_EVENTS, DEMO_PEOPLE
 _REPLACEMENT_NOTE = (
     b"Some characters could not be shown in this PDF; the JSON export contains the original text."
 )
+
+
+def test_filtered_pdf_states_the_active_filters(history: OccupationalHistory) -> None:
+    filtered = filter_history(history, HistoryFilters(activity_count="unknown"))
+    pdf = render_history_pdf(filtered)
+    assert b"Filters: Activity count: Unknown" in pdf
+    assert b"Matching approved records in period" in pdf
 
 
 @pytest.fixture
@@ -58,7 +67,7 @@ def test_pdf_structure_and_content(history: OccupationalHistory) -> None:
     assert b"Unknown" in pdf
     assert b"EVT-DEMO-C3" in pdf
     assert b"Exposure is not injury." in pdf
-    assert b"blastbridge.occupational-history v1.0" in pdf
+    assert b"blastbridge.occupational-history v1.1" in pdf
     assert _REPLACEMENT_NOTE not in pdf
 
 

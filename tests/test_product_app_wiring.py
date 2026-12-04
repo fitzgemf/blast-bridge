@@ -99,11 +99,17 @@ def test_occupational_downloads_share_the_displayed_history() -> None:
         if arg.arg == "data"
     ]
     assert [ast.unparse(arg.value) for arg in downloads] == [
-        "render_history_pdf(history)",
-        "history_json(history)",
+        "render_history_pdf(export_history)",
+        "history_json(export_history)",
     ]
     display = ast.unparse(page)
-    assert "ui.occupational_summary_html(history.summary, history.period.end)" in display
+    summary_call = (
+        "ui.occupational_summary_html(view.summary, view.period.end, filtered=is_filtered)"
+    )
+    assert summary_call in display
+    assert "occupational_filter_controls(history, weapon_names)" in display
+    assert "export_history = history" in display
+    assert "export_history = view" in display
     assert "Report generated: {history.generated_on" in display
     assert "Records through: {history.period.end" in display
 
@@ -143,6 +149,16 @@ def test_unit_page_is_visible_after_home_and_shares_the_unit_overview() -> None:
     assert calls.count("build_unit_overview") == 1
     assert "all_readiness" in calls
     assert "trailing_period" in calls
+    assert "unit_report_export(overview)" in ast.unparse(dashboard)
+    export = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "unit_report_export"
+    )
+    rendered = ast.unparse(export)
+    assert "build_unit_report(overview," in rendered
+    assert "render_unit_report_pdf(report)" in rendered
+    assert "unit_report_json(report)" in rendered
 
 
 def _demo_app(tmp_path, monkeypatch):

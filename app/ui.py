@@ -510,12 +510,16 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-occupational-history [class*="st-key-occupational-record-"] .bb-compact {
   font-family:Georgia,serif;}
 .st-key-occupational-history [class*="st-key-occupational-record-"] em {color:var(--bb-muted);}
-.st-key-occupational-export {padding:12px 16px; background:var(--bb-page);}
-.st-key-occupational-export [data-testid="stDownloadButton"] button {
+:is(.st-key-occupational-export,.st-key-unit-report-export) {
+  padding:12px 16px; background:var(--bb-page);}
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button {
   border-radius:6px; min-height:38px;}
-.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"] {
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button[kind="primary"] {
   background:var(--bb-accent); border-color:var(--bb-accent); color:white;}
-.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"]:hover {
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button[kind="primary"]:hover {
   background:var(--bb-accent-hover);}
 .st-key-occupational-history [class*="st-key-occupational-evidence-"] button {
   min-height:28px; padding:1px 8px; color:var(--bb-muted);}
@@ -902,7 +906,9 @@ def summary_tile_html(label: str, value: str, detail: str) -> str:
     )
 
 
-def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
+def occupational_summary_html(
+    summary: HistorySummary, period_end: date, *, filtered: bool = False
+) -> str:
     """Format the approved-record summary as a responsive row of tiles."""
     first, last = summary.all_recorded_first_date, summary.all_recorded_last_date
     span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
@@ -926,9 +932,12 @@ def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
         ("Evidence sources", sources or "None recorded", ""),
     )
     content = "".join(summary_tile_html(*tile) for tile in tiles)
-    all_records = summary_tile_html(
-        f"All approved records through {period_end:%d %b %Y}:", span, "not service coverage"
+    span_label = (
+        "Matching approved records in period"
+        if filtered
+        else f"All approved records through {period_end:%d %b %Y}:"
     )
+    all_records = summary_tile_html(span_label, span, "not service coverage")
     return f'<div class="bb-history-tiles">{all_records}{content}</div>'
 
 
