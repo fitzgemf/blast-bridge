@@ -8,11 +8,15 @@ from sqlite3 import Connection
 
 import pytest
 
+from blastbridge.models.training_tempo import ParticipationRole
 from blastbridge.product import store
+from blastbridge.product.models import IntakeSource
 from blastbridge.product.occupational_history import (
+    HistoryFilters,
     OccupationalHistory,
     ReportingPeriod,
     build_person_history,
+    filter_history,
     history_json,
     trailing_period,
 )
@@ -85,5 +89,55 @@ def test_month_coverage_and_json_round_trip(conn: Connection) -> None:
     rebuilt = build_person_history(conn, "FIC-004", period=period, generated_on=generated_on)
     assert history_json(rebuilt) == encoded
     assert json.loads(encoded)["schema"] == "blastbridge.occupational-history"
-    assert json.loads(encoded)["schema_version"] == "1.0"
+    parsed = json.loads(encoded)
+    assert parsed["schema_version"] == "1.1"
+    assert "filters" not in parsed
+    legacy = history.model_copy(update={"schema_version": "1.0"})
+    assert {**json.loads(history_json(legacy)), "schema_version": "1.1"} == parsed
     assert OccupationalHistory.model_validate_json(encoded) == history
+
+
+def test_unknown_filter_recomputes_summary_and_coverage(conn: Connection) -> None:
+    end = date(2026, 10, 20)
+    period = trailing_period(end, 12)
+    history = build_person_history(conn, "FIC-010", period=period, generated_on=end)
+    filtered = filter_history(history, HistoryFilters(activity_count="unknown"))
+    assert len(history.records) > len(filtered.records) > 0
+    assert all(record.physical_event_count is None for record in filtered.records)
+    assert filtered.summary.approved_events == filtered.summary.unknown_count_records
+    assert filtered.summary.known_count_records == 0
+    assert filtered.summary.known_launches_total is None
+    assert sum(month.records for month in filtered.months) == len(filtered.records)
+    assert filtered.summary.last_record_date == filtered.records[-1].event_date
+    assert json.loads(history_json(filtered))["filters"] == {"activity_count": "unknown"}
+    assert filter_history(history, HistoryFilters()) is history
+
+
+def test_filter_combines_weapon_role_and_source(conn: Connection) -> None:
+    end = date(2026, 10, 20)
+    period = trailing_period(end, 12)
+    history = build_person_history(conn, "FIC-009", period=period, generated_on=end)
+    filters = HistoryFilters(
+        weapon_system_id="m270-mlrs",
+        participation_role=ParticipationRole.SECTION_CHIEF,
+        record_source="manual",
+        activity_count="known",
+    )
+    filtered = filter_history(history, filters)
+    assert tuple(record.event_id for record in filtered.records) == ("EVT-DEMO-04",)
+    assert filtered.summary.weapon_systems == {"M270 MLRS": 1}
+    assert filtered.summary.known_launches_total == 2
+    assert json.loads(history_json(filtered))["filters"]["weapon_name"] == "M270 MLRS"
+
+
+def test_imported_records_share_the_summary_and_filter_key(conn: Connection) -> None:
+    draft = dict(DEMO_EVENTS)["EVT-DEMO-04"].model_copy(update={"event_date": date(2026, 7, 29)})
+    event_id = store.save_draft(conn, draft, intake_source=IntakeSource.IMPORT)
+    assert store.approve_event(conn, event_id, 1)
+    end = date(2026, 10, 20)
+    period = trailing_period(end, 12)
+    history = build_person_history(conn, "FIC-009", period=period, generated_on=end)
+    filtered = filter_history(history, HistoryFilters(record_source="imported"))
+    assert filtered.summary.sources == {"imported": 1}
+    assert history.summary.sources["imported"] == 1
+    assert [entry.event_id for entry in filtered.records] == [event_id]

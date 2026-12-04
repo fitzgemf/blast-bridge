@@ -1,25 +1,38 @@
 """Quiet, date-first presentation helpers for the Streamlit application."""
 
+import csv
+import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date
-from enum import StrEnum
+from datetime import UTC, date, datetime
 from html import escape
+from io import StringIO
 from zlib import crc32
 
 import streamlit as st
 
-from blastbridge.models.enums import EventType
-from blastbridge.models.training_tempo import TrainingContext
 from blastbridge.product.agent import IntakeResult, ProviderError
 from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.calendar_view import DEMO_STORY_DATE
 from blastbridge.product.evidence import Signal
+from blastbridge.product.evidence import evidence_display as evidence_display
+from blastbridge.product.evidence import human_label as human_label
+from blastbridge.product.external_import import HEADER, ImportFinding
 from blastbridge.product.followup import FollowUpState
-from blastbridge.product.models import CrewPosition
-from blastbridge.product.occupational_history import HistorySummary, MonthCoverage
+from blastbridge.product.models import (
+    EventStatus,
+    ExternalRef,
+    TrainingEvent,
+    TrainingEventDraft,
+    provenance_text,
+)
+from blastbridge.product.occupational_history import (
+    HistorySummary,
+    MonthCoverage,
+    record_source_label,
+)
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
 from blastbridge.product.unit_overview import Finding, PersonnelRow, UnitMetrics
@@ -499,12 +512,16 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-occupational-history [class*="st-key-occupational-record-"] .bb-compact {
   font-family:Georgia,serif;}
 .st-key-occupational-history [class*="st-key-occupational-record-"] em {color:var(--bb-muted);}
-.st-key-occupational-export {padding:12px 16px; background:var(--bb-page);}
-.st-key-occupational-export [data-testid="stDownloadButton"] button {
+:is(.st-key-occupational-export,.st-key-unit-report-export) {
+  padding:12px 16px; background:var(--bb-page);}
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button {
   border-radius:6px; min-height:38px;}
-.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"] {
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button[kind="primary"] {
   background:var(--bb-accent); border-color:var(--bb-accent); color:white;}
-.st-key-occupational-export [data-testid="stDownloadButton"] button[kind="primary"]:hover {
+:is(.st-key-occupational-export,.st-key-unit-report-export)
+  [data-testid="stDownloadButton"] button[kind="primary"]:hover {
   background:var(--bb-accent-hover);}
 .st-key-occupational-history [class*="st-key-occupational-evidence-"] button {
   min-height:28px; padding:1px 8px; color:var(--bb-muted);}
@@ -593,6 +610,23 @@ input, textarea {background:var(--bb-surface)!important;}
 }
 .st-key-unit-intelligence :is(#unit-activity,#unit-personnel,#unit-documentation) {
   scroll-margin-top:80px;}
+:is(.st-key-resolve-workspace,.st-key-import-workspace) {
+  background:var(--bb-surface); border:1px solid var(--bb-line);
+  border-radius:8px; padding:16px 20px;}
+:is(.st-key-resolve-workspace,.st-key-import-workspace) .bb-history-tiles {
+  display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
+.st-key-import-workspace .bb-history-tile {
+  border:1px solid var(--bb-line); border-top:2px solid var(--bb-accent);
+  border-radius:5px; padding:10px;}
+.st-key-import-workspace .bb-history-value {font:600 24px Georgia,serif;}
+.st-key-resolve-comparison [class*="st-key-resolve-field-"] {
+  padding:6px 2px; border-top:1px solid var(--bb-line);}
+.st-key-resolve-workspace .bb-pill.evidence-state {
+  border-radius:9px; padding:2px 6px; font-size:11px; line-height:1.3;
+  background:var(--bb-subtle);}
+.st-key-resolve-workspace .bb-pill.documented {color:var(--bb-approved); background:#E9F1EC;}
+.st-key-resolve-workspace .bb-pill.unknown {color:var(--bb-followup); background:#F5EDE1;}
+.st-key-resolve-workspace .bb-pill.conflict {color:var(--bb-urgent); background:#F6E7E7;}
 </style>
 """
 
@@ -687,33 +721,6 @@ def image_with_demo_fallback(
     return (replay(), True) if result.provider_error else (result, False)
 
 
-def human_label(value: StrEnum) -> str:
-    if value is TrainingContext.QUALIFICATION:
-        return "Qualification"
-    return value.value.replace("_", " ").capitalize()
-
-
-def evidence_display(field: str, value: object, weapon_names: Mapping[str, str]) -> str:
-    if value is None:
-        return "Unknown"
-    if value is True:
-        return "Activity recorded"
-    if field == "weapon_system_id":
-        return weapon_names.get(str(value), "Weapon not resolved")
-    try:
-        if field == "event_type":
-            return human_label(EventType(str(value)))
-        if field == "training_context":
-            return human_label(TrainingContext(str(value)))
-        if field.startswith("member:") and isinstance(value, (tuple, list)) and len(value) == 2:
-            return f"{value[0]} · {CrewPosition(value[1]).label}"
-    except ValueError:
-        return "Needs review"
-    if isinstance(value, date):
-        return value.strftime("%d %b %Y")
-    return str(value)
-
-
 def signal_display(signal: Signal, names: Mapping[str, str]) -> str:
     if signal.name == "participant_overlap":
         return "Shared participants: " + ", ".join(
@@ -773,7 +780,97 @@ def navigation_section(page_key: str) -> str | None:
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
+        "resolve": "inbox",
+        "import": "inbox",
     }.get(page_key)
+
+
+def missing_training_information(draft: TrainingEventDraft) -> tuple[str, ...]:
+    """Give missing count and location fields a consistent record label."""
+    missing = tuple(
+        f"{crew.crew_name} activity count: Unknown"
+        for crew in draft.crews
+        if crew.physical_event_count is None
+    )
+    return (*missing, "Location: Unknown") if draft.location_unit is None else missing
+
+
+def import_reference_text(ref: ExternalRef) -> str:
+    """Display the captured import origin without abbreviating its external identity."""
+    rows = ", ".join(str(row) for row in ref.rows)
+    row_label = "row" if len(ref.rows) == 1 else "rows"
+    return f"{ref.source_system} · {ref.external_record_id} · {ref.file_name} · {row_label} {rows}"
+
+
+def training_provenance(event: TrainingEvent, supplement: TrainingEvent | None = None) -> str:
+    """Display approved provenance using the captured correction or import identifiers."""
+    if event.amends and event.status in (EventStatus.APPROVED, EventStatus.SUPERSEDED):
+        supplement_id = next(
+            (key for key in event.reconstructed_from or () if key != event.amends),
+            "supplement not recorded",
+        )
+        source = supplement_id
+        if supplement is not None and supplement.external_ref is not None:
+            ref = supplement.external_ref
+            source = f"{ref.source_system} {ref.external_record_id}"
+        text = f"Correction — human approved · from {event.amends} + {source}"
+        if event.status is EventStatus.SUPERSEDED and event.superseded_by:
+            text += f" · superseded by {event.superseded_by}"
+        return text
+    if event.status is EventStatus.APPROVED and event.external_ref is not None:
+        ref = event.external_ref
+        return (
+            f"Organizational record — imported ({ref.source_system} {ref.external_record_id}), "
+            "human approved"
+        )
+    if event.amends and event.status is EventStatus.DRAFT:
+        return f"Correction of {event.amends} · awaiting human approval"
+    return provenance_text(event.intake_source, event.status, event.superseded_by)
+
+
+def captured_timestamp(value: str) -> str:
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if timestamp.tzinfo is None:
+        return timestamp.strftime("%d %b %Y %H:%M")
+    return timestamp.astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
+
+
+def import_row_values(data: bytes) -> dict[int, dict[str, str]]:
+    """Read raw display values for the line numbers reported by import preview."""
+    values: dict[int, dict[str, str]] = {}
+    try:
+        reader = csv.reader(StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+        if tuple(next(reader, ())) != HEADER:
+            return values
+        while True:
+            line = reader.line_num + 1
+            row = next(reader, None)
+            if row is None:
+                break
+            if len(row) == len(HEADER):
+                values[line] = dict(zip(HEADER, (cell.strip() for cell in row), strict=True))
+    except (UnicodeDecodeError, csv.Error):
+        return values
+    return values
+
+
+def import_finding_text(finding: ImportFinding, values: Mapping[int, Mapping[str, str]]) -> str:
+    prefix = f"Row {finding.row} · " if finding.row is not None else ""
+    if finding.row is None or finding.field is None:
+        return prefix + finding.message
+    fields = values.get(finding.row, {})
+    if finding.field not in fields:
+        return prefix + finding.message
+    raw = json.dumps(fields[finding.field], ensure_ascii=False)
+    message = (
+        "no unique roster match"
+        if finding.code in ("unresolved_participant", "ambiguous_participant")
+        else finding.message
+    )
+    return f"{prefix}{finding.field.replace('_', ' ')} {raw} — {message}"
 
 
 def summary_tile_html(label: str, value: str, detail: str) -> str:
@@ -785,14 +882,15 @@ def summary_tile_html(label: str, value: str, detail: str) -> str:
     )
 
 
-def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
+def occupational_summary_html(
+    summary: HistorySummary, period_end: date, *, filtered: bool = False
+) -> str:
     """Format the approved-record summary as a responsive row of tiles."""
     first, last = summary.all_recorded_first_date, summary.all_recorded_last_date
     span = f"{first:%d %b %Y} – {last:%d %b %Y}" if first and last else "No approved records"
     weapons = " · ".join(summary.weapon_systems) or "None recorded"
     sources = " · ".join(
-        f"{source.replace('_', ' ').capitalize()} ({count})"
-        for source, count in summary.sources.items()
+        f"{record_source_label(source)} ({count})" for source, count in summary.sources.items()
     )
     tiles = (
         (
@@ -809,9 +907,12 @@ def occupational_summary_html(summary: HistorySummary, period_end: date) -> str:
         ("Evidence sources", sources or "None recorded", ""),
     )
     content = "".join(summary_tile_html(*tile) for tile in tiles)
-    all_records = summary_tile_html(
-        f"All approved records through {period_end:%d %b %Y}:", span, "not service coverage"
+    span_label = (
+        "Matching approved records in period"
+        if filtered
+        else f"All approved records through {period_end:%d %b %Y}:"
     )
+    all_records = summary_tile_html(span_label, span, "not service coverage")
     return f'<div class="bb-history-tiles">{all_records}{content}</div>'
 
 

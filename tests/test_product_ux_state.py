@@ -7,14 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from blastbridge.models.training_tempo import TrainingContext
 from blastbridge.product import store
 from blastbridge.product.agent import IntakeResult, ProviderError, ScriptedProvider
 from blastbridge.product.analyst import AnalystRun
 from blastbridge.product.analyst_tools import SymptomProposal, ToolTrace
 from blastbridge.product.evidence import Signal
+from blastbridge.product.external_import import HEADER, ImportFinding
 from blastbridge.product.followup import FollowUpState
 from blastbridge.product.image_intake import load_image_replay
-from blastbridge.product.models import EventStatus
+from blastbridge.product.models import EventStatus, ExternalRef, IntakeSource, TrainingEvent
 from blastbridge.product.occupational_history import MonthCoverage
 from blastbridge.product.patterns import PatternStatus
 from blastbridge.product.readiness import ReadinessStatus
@@ -40,9 +42,72 @@ def test_navigation_sections_cover_visible_and_nested_pages(ui):
         "followup": "history",
         "inbox": "inbox",
         "review": "inbox",
+        "resolve": "inbox",
+        "import": "inbox",
     }
     assert {page: ui.navigation_section(page) for page in expected} == expected
     assert ui.navigation_section("unknown") is None
+
+
+def test_record_missing_information_and_import_provenance(ui):
+    draft = dict(DEMO_EVENTS)["EVT-DEMO-03"].model_copy(update={"location_unit": None})
+    assert ui.missing_training_information(draft) == (
+        "Launcher 3 activity count: Unknown",
+        "Location: Unknown",
+    )
+    ref = ExternalRef(
+        source_system="Range Control",
+        external_record_id="R-17",
+        file_name="sample.csv",
+        file_sha256="0" * 64,
+        rows=(2, 3),
+    )
+    assert ui.import_reference_text(ref) == "Range Control · R-17 · sample.csv · rows 2, 3"
+    supplement = TrainingEvent(
+        event_id="EVT-SUPPLEMENT",
+        status=EventStatus.APPROVED,
+        intake_source=IntakeSource.IMPORT,
+        external_ref=ref,
+        revision=1,
+        draft=draft,
+    )
+    assert ui.training_provenance(supplement) == (
+        "Organizational record — imported (Range Control R-17), human approved"
+    )
+    correction = supplement.model_copy(
+        update={
+            "amends": "EVT-ORIGINAL",
+            "external_ref": None,
+            "reconstructed_from": ("EVT-ORIGINAL", "EVT-SUPPLEMENT"),
+            "intake_source": IntakeSource.MANUAL,
+        }
+    )
+    assert ui.training_provenance(correction, supplement) == (
+        "Correction — human approved · from EVT-ORIGINAL + Range Control R-17"
+    )
+    retired = correction.model_copy(
+        update={"status": EventStatus.SUPERSEDED, "superseded_by": "EVT-LATEST"}
+    )
+    assert ui.training_provenance(retired, supplement).endswith(" · superseded by EVT-LATEST")
+
+
+def test_review_display_labels_and_offending_import_value(ui):
+    assert ui.captured_timestamp("2026-12-04T01:05:00+00:00") == "04 Dec 2026 01:05 UTC"
+    assert ui.human_label(TrainingContext.CTC_LARGE_SCALE_EXERCISE) == "CTC / large-scale exercise"
+    row = [""] * len(HEADER)
+    row[HEADER.index("participant")] = "Jordan Pyke"
+    data = (",".join(HEADER) + "\n" + ",".join(row) + "\n").encode()
+    finding = ImportFinding(
+        code="unresolved_participant", field="participant", row=2, message="Use an exact name."
+    )
+    assert ui.import_finding_text(finding, ui.import_row_values(data)) == (
+        'Row 2 · participant "Jordan Pyke" — no unique roster match'
+    )
+
+
+def test_untrusted_import_label_is_literal_markdown(ui):
+    escaped = ui.markdown_text("[x](http://e)")
+    assert escaped == r"\[x\](http\://e)"
 
 
 def test_navigation_displays_unit_between_home_and_people(ui, monkeypatch):
@@ -222,7 +287,7 @@ def test_review_badge_counts_only_pending_training_drafts(tmp_path, ui):
         assert len(store.list_events(conn, EventStatus.REJECTED, limit=-1)) == 1
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review 1"
-        assert store.approve_event(conn, event_ids[2], 1)
+        assert store.approve_event(conn, event_ids[2], 1, acknowledged_duplicates=(event_ids[0],))
         pending = store.list_events(conn, EventStatus.DRAFT, limit=-1)
         assert ui.review_badge(len(pending)) == "Review"
     finally:

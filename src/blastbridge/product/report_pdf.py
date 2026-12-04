@@ -1,11 +1,17 @@
 """Render an occupational history snapshot as a standalone US Letter PDF."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from datetime import date
 from io import BytesIO
 from itertools import zip_longest
+from typing import TYPE_CHECKING
 
 from .occupational_history import MonthCoverage, OccupationalHistory
+
+if TYPE_CHECKING:
+    from .unit_report import UnitDocumentationReport
 
 _LEFT = 42
 _RIGHT = 570
@@ -63,6 +69,8 @@ class _Layout:
         self.pages: list[list[bytes]] = [[]]
         self.y = 744
         self.replaced_characters = False
+        self.table_widths: tuple[int, ...] = _TABLE_WIDTHS
+        self.table_labels: tuple[str, ...] = _TABLE_LABELS
 
     def add(self, command: bytes) -> None:
         self.pages[-1].append(command)
@@ -115,14 +123,14 @@ class _Layout:
 
     def _table_line(self, columns: Sequence[str], *, bold: bool = False) -> None:
         x = _LEFT
-        for width, text in zip(_TABLE_WIDTHS, columns, strict=True):
+        for width, text in zip(self.table_widths, columns, strict=True):
             if text:
                 self.text(text, x, self.y, 8, bold=bold)
             x += width
         self.y -= 11
 
     def table_header(self) -> None:
-        self._table_line(_TABLE_LABELS, bold=True)
+        self._table_line(self.table_labels, bold=True)
         self.rule()
 
     def table_row(self, columns: Sequence[str]) -> None:
@@ -130,7 +138,7 @@ class _Layout:
             zip_longest(
                 *(
                     _wrap(text, width - 5, 8)
-                    for text, width in zip(columns, _TABLE_WIDTHS, strict=True)
+                    for text, width in zip(columns, self.table_widths, strict=True)
                 ),
                 fillvalue="",
             )
@@ -153,7 +161,9 @@ def _span(first: date | None, last: date | None) -> str:
     return f"{first} – {last}" if first is not None and last is not None else "No approved records"
 
 
-def _write_pdf(pages: Sequence[Sequence[bytes]], person_id: str) -> bytes:
+def _write_pdf(
+    pages: Sequence[Sequence[bytes]], identifier: str, *, title: str = "occupational history"
+) -> bytes:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"",  # Page tree, populated after the page numbers are known.
@@ -171,7 +181,7 @@ def _write_pdf(pages: Sequence[Sequence[bytes]], person_id: str) -> bytes:
                 f"/Contents {page_id + 1} 0 R >>"
             ).encode("ascii")
         )
-        footer = f"BlastBridge occupational history · {person_id} · Page {index} of {len(pages)}"
+        footer = f"BlastBridge {title} · {identifier} · Page {index} of {len(pages)}"
         footer_rule = b"0.82 G 0.5 w 42 49 m 570 49 l S\n"
         stream = (
             b"".join(page) + footer_rule + _text(footer.encode("cp1252", "replace"), _LEFT, 34, 9)
@@ -214,7 +224,11 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
     layout.paragraph(f"Schema: {h.schema_id} v{h.schema_version}")
 
     span = _span(summary.all_recorded_first_date, summary.all_recorded_last_date)
-    layout.paragraph(f"All approved records through {period.end}: {span}", bold=True)
+    if h.filters is not None and h.filters.active:
+        layout.paragraph(f"Filters: {' · '.join(h.filters.labels())}")
+        layout.paragraph(f"Matching approved records in period: {span}", bold=True)
+    else:
+        layout.paragraph(f"All approved records through {period.end}: {span}", bold=True)
     layout.paragraph("not service coverage", size=9)
     layout.heading("RECORDED ACTIVITY IN THE REPORTING PERIOD")
     layout.paragraph(
@@ -227,7 +241,10 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
         f"Activity-count records: {summary.known_count_records} Known · "
         f"{summary.unknown_count_records} Unknown"
     )
-    layout.paragraph(f"Known launches: {summary.known_launches_total} (excludes Unknown)")
+    if summary.known_launches_total is None:
+        layout.paragraph("Known launches: Not available")
+    else:
+        layout.paragraph(f"Known launches: {summary.known_launches_total} (excludes Unknown)")
     layout.paragraph(f"Sources: {_counts(summary.sources)}")
 
     layout.heading("MONTHLY COVERAGE", space_after=36)
@@ -276,3 +293,113 @@ def render_history_pdf(h: OccupationalHistory) -> bytes:
         size=9,
     )
     return _write_pdf(layout.pages, person.person_id)
+
+
+def render_unit_report_pdf(report: UnitDocumentationReport) -> bytes:
+    """Render the same documentation report used by the unit JSON export."""
+    layout = _Layout()
+    period, metrics = report.period, report.metrics
+    layout.paragraph("Unit Documentation Quality Report", size=21, bold=True)
+    layout.paragraph(f"{report.unit} · {report.scope_label}", size=13, bold=True)
+    layout.paragraph(f"Reporting period: {period.start} to {period.end} ({period.months} months)")
+    layout.paragraph(f"Report generated: {report.generated_on}")
+    layout.paragraph(f"Records through: {report.analysis_date} (analysis date)")
+    layout.paragraph(f"Schema: {report.schema_id} v{report.schema_version}")
+
+    layout.heading("DOCUMENTATION METRICS")
+    for label, count in (
+        ("Personnel in scope", metrics.personnel),
+        ("Approved events", metrics.approved_events),
+        ("Distinct event days", metrics.distinct_event_days),
+        ("Insufficient history", metrics.insufficient_history),
+        ("Records with Unknown counts", metrics.unknown_count_records),
+        ("Currently pending drafts (any date)", metrics.pending_drafts),
+        ("Possible shared events", metrics.possible_shared_events),
+    ):
+        layout.paragraph(f"{label}: {count}")
+
+    layout.heading("MONTHLY ACTIVITY", space_after=50)
+    layout.table_widths = (80, 70, 70, 88, 92, 128)
+    layout.table_labels = (
+        "Month",
+        "Events",
+        "Event days",
+        "Participations",
+        "Unknown events",
+        "Coverage",
+    )
+    layout.table_header()
+    for month in report.activity:
+        layout.table_row(
+            (
+                f"{month.label}{' *' if month.partial else ''}",
+                str(month.approved_events),
+                str(month.event_days),
+                str(month.participations),
+                str(month.unknown_count_events),
+                "Records available" if month.approved_events else "No records available",
+            )
+        )
+    if any(month.partial for month in report.activity):
+        layout.paragraph("* Partial reporting month.", size=9)
+
+    layout.heading("FINDINGS")
+    for finding in report.findings:
+        layout.reserve(28)
+        layout.paragraph(f"{finding.title}: {finding.count}", bold=True)
+        layout.paragraph(finding.detail)
+        if finding.event_ids:
+            layout.paragraph(f"Record IDs: {', '.join(finding.event_ids)}", size=9)
+        if finding.person_ids:
+            layout.paragraph(f"Personnel IDs: {', '.join(finding.person_ids)}", size=9)
+
+    layout.heading("APPROVED CORRECTIONS")
+    if not report.corrections:
+        layout.paragraph("No approved corrections in scope.")
+    for correction in report.corrections:
+        layout.paragraph(f"{correction.correction_id} corrects {correction.original_id}", bold=True)
+        layout.paragraph(f"Supplement: {correction.supplement_id}")
+        if correction.external_ref is not None:
+            ref = correction.external_ref
+            rows = ", ".join(str(row) for row in ref.rows)
+            layout.paragraph(
+                f"{ref.source_system} · {ref.external_record_id} · {ref.file_name} · rows {rows}"
+            )
+        for change in correction.changes:
+            layout.paragraph(f"{change.label}: {change.before_text} to {change.after_text}")
+
+    layout.heading("PERSONNEL DOCUMENTATION", space_after=50)
+    layout.table_widths = (128, 64, 58, 65, 65, 54, 94)
+    layout.table_labels = (
+        "Name / ID",
+        "Section",
+        "Role",
+        "Events / days",
+        "Last record",
+        "Unknown",
+        "Insufficient history",
+    )
+    layout.table_header()
+    for person in report.personnel:
+        layout.table_row(
+            (
+                f"{person.name} {person.person_id}",
+                person.section.removesuffix(" Section"),
+                person.role,
+                f"{person.approved_events} / {person.distinct_event_days}",
+                person.last_record_date.isoformat() if person.last_record_date else "No record",
+                str(person.unknown_count_records),
+                "Yes" if person.insufficient_history else "No",
+            )
+        )
+
+    layout.heading("LIMITATIONS")
+    for limitation in report.limitations:
+        layout.paragraph(limitation)
+    if layout.replaced_characters:
+        layout.paragraph(
+            "Some characters could not be shown in this PDF; the JSON export contains "
+            "the original text.",
+            size=8,
+        )
+    return _write_pdf(layout.pages, report.scope_label, title="unit documentation")

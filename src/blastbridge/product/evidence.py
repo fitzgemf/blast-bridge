@@ -1,15 +1,52 @@
 """Deterministic comparisons of recorded training events; proposals remain session-only."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from enum import StrEnum
 from itertools import combinations
 from typing import Any, Literal
 
-from .models import EventStatus, TrainingEvent, TrainingEventDraft
+from blastbridge.models.enums import EventType
+from blastbridge.models.training_tempo import TrainingContext
+
+from .models import CrewPosition, EventStatus, TrainingEvent, TrainingEventDraft
 
 type ComparisonState = Literal["AGREES", "CONFLICTS", "COMPLEMENTARY", "UNKNOWN", "UNSUPPORTED"]
 type ResolutionState = Literal["AGREED", "COMPLEMENTARY", "UNKNOWN", "UNRESOLVED", "HUMAN_RESOLVED"]
+type ChangeKind = Literal[
+    "UNKNOWN_TO_DOCUMENTED", "STILL_UNKNOWN", "UNCHANGED", "CHANGED_BY_HUMAN_CHOICE", "ADDED"
+]
+
+
+def human_label(value: StrEnum) -> str:
+    if value is TrainingContext.CTC_LARGE_SCALE_EXERCISE:
+        return "CTC / large-scale exercise"
+    if value is TrainingContext.QUALIFICATION:
+        return "Qualification"
+    return value.value.replace("_", " ").capitalize()
+
+
+def evidence_display(field: str, value: object, weapon_names: Mapping[str, str]) -> str:
+    """Render the captured value consistently in comparisons and documentation exports."""
+    if value is None:
+        return "Unknown"
+    if value is True:
+        return "Activity recorded"
+    if field == "weapon_system_id":
+        return weapon_names.get(str(value), "Weapon not resolved")
+    try:
+        if field == "event_type":
+            return human_label(EventType(str(value)))
+        if field == "training_context":
+            return human_label(TrainingContext(str(value)))
+        if field.startswith("member:") and isinstance(value, (tuple, list)) and len(value) == 2:
+            return f"{value[0]} · {CrewPosition(value[1]).label}"
+    except ValueError:
+        return "Needs review"
+    if isinstance(value, date):
+        return value.strftime("%d %b %Y")
+    return str(value)
 
 
 @dataclass(frozen=True)
@@ -54,11 +91,15 @@ def _reconstruction_pairs(sources: Sequence[TrainingEvent]) -> set[frozenset[str
 
 def possible_shared_events(sources: Sequence[TrainingEvent]) -> list[SharedEventCandidate]:
     candidates = []
-    excluded = _reconstruction_pairs(sources)
     eligible = sorted(
-        (source for source in sources if source.status != EventStatus.REJECTED),
+        (
+            source
+            for source in sources
+            if source.status in (EventStatus.DRAFT, EventStatus.APPROVED)
+        ),
         key=lambda source: source.event_id,
     )
+    excluded = _reconstruction_pairs(eligible)
     for a, b in combinations(eligible, 2):
         if frozenset((a.event_id, b.event_id)) in excluded:
             continue
@@ -131,9 +172,15 @@ def _state(a: Any, b: Any) -> ComparisonState:
 
 
 def compare_sources(a: TrainingEvent, b: TrainingEvent) -> Comparison:
-    if a.event_id == b.event_id or EventStatus.REJECTED in (a.status, b.status):
-        raise ValueError("two distinct non-rejected source records are required")
+    eligible = (EventStatus.DRAFT, EventStatus.APPROVED)
+    if a.event_id == b.event_id or a.status not in eligible or b.status not in eligible:
+        raise ValueError("two distinct draft or approved source records are required")
     a, b = sorted((a, b), key=lambda source: source.event_id)
+    return Comparison((a, b), compare_drafts(a.draft, b.draft))
+
+
+def compare_drafts(a: TrainingEventDraft, b: TrainingEventDraft) -> tuple[ComparisonRow, ...]:
+    """Compare stored fields without regard to a record's review status."""
     rows = []
     for field, label in (
         ("event_date", "Event date"),
@@ -141,19 +188,22 @@ def compare_sources(a: TrainingEvent, b: TrainingEvent) -> Comparison:
         ("event_type", "Event type"),
         ("training_context", "Training context"),
     ):
-        va, vb = getattr(a.draft, field), getattr(b.draft, field)
+        va, vb = getattr(a, field), getattr(b, field)
         rows.append(ComparisonRow(field, label, va, vb, _state(va, vb)))
     rows.append(
         ComparisonRow(
             "location_unit",
             "Location",
-            a.draft.location_unit,
-            b.draft.location_unit,
-            _state(_location(a), _location(b)),
+            a.location_unit,
+            b.location_unit,
+            _state(
+                a.location_unit.casefold() if a.location_unit else None,
+                b.location_unit.casefold() if b.location_unit else None,
+            ),
         )
     )
-    crews_a = {crew.crew_name: crew for crew in a.draft.crews}
-    crews_b = {crew.crew_name: crew for crew in b.draft.crews}
+    crews_a = {crew.crew_name: crew for crew in a.crews}
+    crews_b = {crew.crew_name: crew for crew in b.crews}
     for name in sorted(crews_a.keys() | crews_b.keys()):
         ca, cb = crews_a.get(name), crews_b.get(name)
         rows.append(
@@ -180,12 +230,12 @@ def compare_sources(a: TrainingEvent, b: TrainingEvent) -> Comparison:
         )
     members_a = {
         member.person_id: (crew.crew_name, member.position.value)
-        for crew in a.draft.crews
+        for crew in a.crews
         for member in crew.members
     }
     members_b = {
         member.person_id: (crew.crew_name, member.position.value)
-        for crew in b.draft.crews
+        for crew in b.crews
         for member in crew.members
     }
     for person_id in sorted(members_a.keys() | members_b.keys()):
@@ -210,7 +260,7 @@ def compare_sources(a: TrainingEvent, b: TrainingEvent) -> Comparison:
             "UNSUPPORTED",
         )
     )
-    return Comparison((a, b), tuple(rows))
+    return tuple(rows)
 
 
 @dataclass(frozen=True)
@@ -294,6 +344,84 @@ def prepare_reconstruction(comparison: Comparison) -> EvidenceReconstructionProp
                 )
             )
     return EvidenceReconstructionProposal(comparison.key, ids, tuple(fields), comparison)
+
+
+def prepare_correction(
+    original: TrainingEvent, supplement: TrainingEvent
+) -> EvidenceReconstructionProposal:
+    """Start a correction from a recorded original and unconsumed supplemental draft."""
+    if original.status is not EventStatus.APPROVED:
+        raise ValueError("the original must be approved")
+    if supplement.status is not EventStatus.DRAFT:
+        raise ValueError("the supplement must be a draft")
+    if supplement.amends or supplement.reconstructed_from:
+        raise ValueError("a reconstruction or correction cannot be a supplement")
+    return prepare_reconstruction(compare_sources(original, supplement))
+
+
+def correction_block_reason(
+    proposal: EvidenceReconstructionProposal, original: TrainingEvent, supplement: TrainingEvent
+) -> str | None:
+    if original.status is not EventStatus.APPROVED:
+        return "The original is no longer approved."
+    if supplement.status is not EventStatus.DRAFT:
+        return "The supplement is no longer a draft."
+    if supplement.amends or supplement.reconstructed_from:
+        return "A reconstruction or correction cannot be a supplement."
+    by_id = {original.event_id: original, supplement.event_id: supplement}
+    if any(by_id.get(source.event_id) != source for source in proposal.comparison.sources):
+        return "Source records changed; review a fresh comparison."
+    if any(field.state == "UNRESOLVED" for field in proposal.fields):
+        return "Resolve conflicting fields before creating a correction draft."
+    return None
+
+
+@dataclass(frozen=True)
+class ProposedChange:
+    field: str
+    label: str
+    before: object
+    after: object
+    kind: ChangeKind
+    contributing_source_ids: tuple[str, ...]
+
+
+def proposed_changes(
+    original: TrainingEvent, draft: TrainingEventDraft, proposal: EvidenceReconstructionProposal
+) -> tuple[ProposedChange, ...]:
+    """Describe captured field changes and their recorded sources."""
+    resolutions = {field.field: field for field in proposal.fields}
+    original_crews = {crew.crew_name for crew in original.draft.crews}
+    changes = []
+    for row in compare_drafts(original.draft, draft):
+        if row.state == "UNSUPPORTED":
+            continue
+        before, after = row.value_a, row.value_b
+        if before is None and after is None:
+            kind: ChangeKind = "STILL_UNKNOWN"
+        elif before == after:
+            kind = "UNCHANGED"
+        elif before is None:
+            new_crew_count = (
+                row.field.startswith("count:")
+                and row.field.removeprefix("count:") not in original_crews
+            )
+            added = row.field.startswith(("crew:", "member:")) or new_crew_count
+            kind = "ADDED" if added else "UNKNOWN_TO_DOCUMENTED"
+        else:
+            kind = "CHANGED_BY_HUMAN_CHOICE"
+        resolution = resolutions.get(row.field)
+        changes.append(
+            ProposedChange(
+                row.field,
+                row.label,
+                before,
+                after,
+                kind,
+                resolution.contributing_source_ids if resolution else (),
+            )
+        )
+    return tuple(changes)
 
 
 def resolve(
@@ -400,7 +528,8 @@ def verification_queue(
     sources = [
         source
         for source in sources
-        if source.status != EventStatus.REJECTED and source.draft.event_date <= analysis_as_of
+        if source.status in (EventStatus.DRAFT, EventStatus.APPROVED)
+        and source.draft.event_date <= analysis_as_of
     ]
     findings = []
     for candidate in possible_shared_events(sources):

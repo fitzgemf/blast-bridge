@@ -29,7 +29,17 @@ and distinct attention signals into one review workflow without merging them int
    findings that drill down to records, people and the evidence comparison, and a personnel overview.
 8. **Occupational History and export:** a per-person longitudinal view of approved records with
    monthly coverage, documentation limitations, evidence references, and a PDF report plus versioned
-   JSON (`blastbridge.occupational-history` v1.0) rendered from the same report object.
+   JSON (`blastbridge.occupational-history` v1.1) rendered from the same report object, with optional
+   weapon/role/known-Unknown/source filters that are stated in the view and in both exports.
+9. **Closed-loop documentation gap resolution:** a documentation finding opens the record, supplemental
+   evidence is compared field by field (Original | Supplemental | Proposed), and a reviewer approves a
+   **correction** that supersedes the original without overwriting or deleting it. Record history shows
+   every captured version and the field-level changes.
+10. **Structured external import:** one documented CSV schema (`docs/IMPORT_FORMAT.md`) is previewed,
+    validated against the roster and weapon catalog, and saved only as review drafts with external
+    provenance; re-importing the same record creates nothing.
+11. **Unit documentation quality report:** PDF and versioned JSON
+    (`blastbridge.unit-documentation-quality` v1.0) built from the same overview the dashboard shows.
 
 ## Boundaries
 
@@ -98,6 +108,34 @@ The reporting period is the trailing 6, 12 or 24 calendar months ending at the a
 - The PDF and JSON exports come from the same `OccupationalHistory` object. Output is deterministic for
   the same records, period and generation date. Counts are recorded physical launches, never dose,
   pressure, injury probability or clinical risk. The PDF writer has no external dependency.
+
+## Corrections, record history and import
+
+Approved records are never edited in place. A correction is a new draft assembled by a person from an
+approved original and one supplemental draft that forms a possible shared event with it
+(`evidence.prepare_correction`). Values change only where a source actually holds them: Unknown becomes
+documented only when the supplement records a value; conflicting values stay **unresolved** until the
+reviewer picks a source or keeps Unknown. A correction must keep every original crew and participant.
+
+Approving the correction is one transaction (`store.approve_event`): the original and the supplement become
+**Superseded** (retained with their crews and exposure rows as evidence, excluded from every count), and
+only the correction contributes to history, so activity is never double-counted. Only one live correction
+per record is allowed, a supplement in use cannot be approved, edited or rejected on its own, and stale
+revisions are refused. Approving any draft that looks like the same event as an approved record requires
+the reviewer to acknowledge exactly the matching records shown.
+
+`store.record_history` follows the `amends`/`superseded_by` chain and shows captured creation and decision
+timestamps and field-level differences. Reviewer identity is not captured in this prototype, so it is not
+shown.
+
+CSV import (`external_import.py`) accepts one header (schema `blastbridge.external-training-records` v1,
+1 MB / 500 rows), resolves people and weapons by exact match only, keeps blank or `Unknown` counts as
+Unknown, reports per-row findings, and links each record to possible same-event records. Only valid
+records are saved, always as drafts (intake source `import`) with source system, external id, file name,
+SHA-256 and row numbers. A unique external key prevents duplicate imports. The sample file
+`docs/demo/sample-external-training-records.csv` is fictional.
+
+The database schema is version 5; older demo databases are upgraded in place without data loss.
 
 ## Readiness precedence
 

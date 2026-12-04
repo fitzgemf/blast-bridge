@@ -589,12 +589,13 @@ def test_t_fingerprint_changes_with_visible_record_or_report(env):
     )
     before = evidence_fingerprint("FIC-010", context, data)
     assert result.fingerprint == before and not is_stale(result, before)
-    source = next(
-        draft
-        for _, draft in DEMO_EVENTS
+    source_id, source = next(
+        (event_id, draft)
+        for event_id, draft in DEMO_EVENTS
         if any(member.person_id == "FIC-010" for crew in draft.crews for member in crew.members)
     )
-    store.seed_demo_events(conn, [("EVT-ADDED", source)])
+    added = store.save_draft(conn, source, "EVT-ADDED")
+    store.approve_event(conn, added, 1, acknowledged_duplicates=(source_id,))
     after = evidence_fingerprint("FIC-010", context, data)
     assert before != after and is_stale(result, after)
     report = DEMO_SYMPTOMS[1][1].model_copy(update={"event_id": None})

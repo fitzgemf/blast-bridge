@@ -37,6 +37,12 @@ All people and records in this prototype are fictional.
 - **Occupational History and export:** a per-person longitudinal history that separates recorded
   information, Unknown values and months without records, with a PDF report and versioned JSON
   generated from the same report object.
+- **Closed-loop gap resolution:** a documentation finding leads to the record, supplemental evidence is
+  compared side by side, and a human-approved correction supersedes the original while keeping it as
+  evidence, with a visible record history.
+- **Structured import:** a documented CSV format is previewed and validated, then saved only as review
+  drafts with external provenance; nothing bypasses human approval.
+- **Unit documentation quality report:** PDF and versioned JSON that match the dashboard.
 
 ## Screenshots
 
@@ -47,6 +53,10 @@ All people and records in this prototype are fictional.
 | Unit Intelligence | Occupational History |
 | --- | --- |
 | ![Unit Intelligence](docs/screenshots/unit-intelligence.png) | ![Occupational History](docs/screenshots/occupational-history.png) |
+
+| Resolve with supplemental evidence | External import | Record history |
+| --- | --- | --- |
+| ![Resolve](docs/screenshots/evidence-resolution.png) | ![External import](docs/screenshots/external-import.png) | ![Record history](docs/screenshots/record-history.png) |
 
 | Review brief | Evidence map | Person follow-up |
 | --- | --- | --- |
@@ -90,7 +100,8 @@ Pass criteria are fixed in the scripts before running; failures are reported, no
 | `readiness.py`, `followup.py`, `symptoms.py` | Deterministic states and confirmed symptom guidance |
 | `patterns.py` | Occupational cadence comparison with the scenario reference |
 | `review_flow.py`, `store.py` | Save/approve fail-safe, revision protections and SQLite persistence |
-| `occupational_history.py`, `unit_overview.py`, `report_pdf.py` | Approved-record aggregation, versioned JSON and dependency-free PDF report |
+| `occupational_history.py`, `unit_overview.py`, `unit_report.py`, `report_pdf.py` | Approved-record aggregation, versioned JSON and dependency-free PDF reports |
+| `external_import.py` | Deterministic CSV import into review drafts with external provenance |
 | `data/`, `examples/fictional/` | Versioned public references, fictional scenarios and replays |
 
 Module names after the first product row are relative to `src/blastbridge/product/`.

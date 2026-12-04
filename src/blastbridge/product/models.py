@@ -22,26 +22,38 @@ class EventStatus(StrEnum):
     DRAFT = "draft"
     APPROVED = "approved"
     REJECTED = "rejected"
+    SUPERSEDED = "superseded"
 
 
 class IntakeSource(StrEnum):
     MANUAL = "manual"
     AI_LIVE = "ai_live"
     AI_REPLAY = "ai_replay"
+    IMPORT = "import"
 
 
-def provenance_text(source: IntakeSource, status: EventStatus) -> str:
+def provenance_text(
+    source: IntakeSource, status: EventStatus, superseded_by: str | None = None
+) -> str:
+    if status is EventStatus.SUPERSEDED:
+        suffix = f" {superseded_by}" if superseded_by else ""
+        return (
+            f"Superseded by approved correction{suffix} — "
+            "retained as original evidence, not counted"
+        )
     if status is EventStatus.REJECTED:
         return "Rejected — not part of personnel history"
     if status is EventStatus.APPROVED:
         return {
             IntakeSource.MANUAL: "Organizational record — manually entered",
             IntakeSource.AI_LIVE: "Organizational record — AI-assisted, human approved",
+            IntakeSource.IMPORT: "Imported external record — human approved",
             IntakeSource.AI_REPLAY: "Organizational record — validated demo replay, human approved",
         }[source]
     return {
         IntakeSource.MANUAL: "Draft — manually entered, awaiting human approval",
         IntakeSource.AI_LIVE: "Draft — AI-assisted, awaiting human approval",
+        IntakeSource.IMPORT: "Imported external record — draft, awaiting human approval",
         IntakeSource.AI_REPLAY: "Draft — validated demo replay, awaiting human approval",
     }[source]
 
@@ -146,7 +158,18 @@ class TrainingEventDraft(ProductModel):
         return sum(len(c.members) * n for c, n in zip(self.crews, counts, strict=True) if n)
 
 
+class ExternalRef(ProductModel):
+    source_system: Text
+    external_record_id: Text
+    file_name: Text
+    file_sha256: Text
+    rows: tuple[int, ...]
+
+
 class TrainingEvent(ProductModel):
+    amends: str | None = None
+    superseded_by: str | None = None
+    external_ref: ExternalRef | None = None
     reconstructed_from: tuple[str, ...] | None = None
     event_id: Text
     status: EventStatus

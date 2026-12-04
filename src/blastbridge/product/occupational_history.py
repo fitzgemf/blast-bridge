@@ -10,12 +10,14 @@ from typing import Final, Literal
 
 from pydantic import ConfigDict, Field
 
+from blastbridge.models.training_tempo import ParticipationRole
+
 from . import store
 from .evidence import participants
-from .models import EventStatus, HistoryEntry, ProductModel, provenance_text
+from .models import EventStatus, HistoryEntry, IntakeSource, ProductModel, provenance_text
 
 SCHEMA: Final = "blastbridge.occupational-history"
-SCHEMA_VERSION: Final = "1.0"
+SCHEMA_VERSION: Final = "1.1"
 
 type CoverageState = Literal["records_available", "no_records_available"]
 
@@ -91,6 +93,19 @@ class HistoryRecord(HistoryEntry):
     count_known: bool
     provenance: str
     evidence_refs: tuple[str, ...]
+    amends: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def record_source(self) -> str:
+        if self.amends:
+            return "correction"
+        if self.intake_source is IntakeSource.IMPORT:
+            return "imported"
+        return self.intake_source.value
+
+
+def record_source_label(source: str) -> str:
+    return source.replace("_", " ").capitalize()
 
 
 class HistorySummary(ProductModel):
@@ -104,7 +119,7 @@ class HistorySummary(ProductModel):
     roles: dict[str, int]
     known_count_records: int
     unknown_count_records: int
-    known_launches_total: int
+    known_launches_total: int | None
     sources: dict[str, int]
 
 
@@ -120,11 +135,44 @@ class MissingItem(ProductModel):
     event_ids: tuple[str, ...] = ()
 
 
+class HistoryFilters(ProductModel):
+    weapon_system_id: str | None = None
+    weapon_name: str | None = None
+    participation_role: ParticipationRole | None = None
+    activity_count: Literal["known", "unknown"] | None = None
+    record_source: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return any(
+            (
+                self.weapon_system_id,
+                self.participation_role,
+                self.activity_count,
+                self.record_source,
+            )
+        )
+
+    def labels(self) -> tuple[str, ...]:
+        """Describe the selected filters without depending on matching records."""
+        labels = []
+        if self.weapon_system_id is not None:
+            labels.append(f"Weapon system: {self.weapon_name or self.weapon_system_id}")
+        if self.participation_role is not None:
+            role = self.participation_role.value.replace("_", " ").capitalize()
+            labels.append(f"Participation role: {role}")
+        if self.activity_count is not None:
+            labels.append(f"Activity count: {self.activity_count.capitalize()}")
+        if self.record_source is not None:
+            labels.append(f"Record source: {record_source_label(self.record_source)}")
+        return tuple(labels)
+
+
 class OccupationalHistory(ProductModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     schema_id: Literal["blastbridge.occupational-history"] = Field(SCHEMA, alias="schema")
-    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    schema_version: Literal["1.0", "1.1"] = SCHEMA_VERSION
     generated_on: date
     period: ReportingPeriod
     person: HistoryPerson
@@ -134,6 +182,7 @@ class OccupationalHistory(ProductModel):
     excluded: ExcludedRecords
     missing_information: tuple[MissingItem, ...]
     limitations: tuple[str, ...]
+    filters: HistoryFilters | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _participation_record(conn: sqlite3.Connection, entry: HistoryEntry) -> HistoryRecord:
@@ -143,6 +192,7 @@ def _participation_record(conn: sqlite3.Connection, entry: HistoryEntry) -> Hist
         count_known=entry.physical_event_count is not None,
         provenance=provenance_text(entry.intake_source, EventStatus.APPROVED),
         evidence_refs=(entry.event_id, *(event.reconstructed_from or ())),
+        amends=event.amends,
     )
 
 
@@ -171,45 +221,38 @@ def _excluded_ids(conn: sqlite3.Connection, person_id: str, status: EventStatus)
     )
 
 
-def build_person_history(
-    conn: sqlite3.Connection, person_id: str, *, period: ReportingPeriod, generated_on: date
-) -> OccupationalHistory:
-    """Build a deterministic history of approved participation within the period."""
-    person = store.get_person(conn, person_id)
-    if person is None:
-        raise store.StoreError(f"unknown person {person_id}")
-    history = sorted(
-        store.member_history(conn, person_id), key=lambda entry: (entry.event_date, entry.event_id)
-    )
-    records = tuple(
-        _participation_record(conn, entry)
-        for entry in history
-        if period.start <= entry.event_date <= period.end
-    )
-    recorded_days = [entry.event_date for entry in history if entry.event_date <= period.end]
+def _summarize(
+    records: tuple[HistoryRecord, ...],
+    first_recorded: date | None,
+    last_recorded: date | None,
+    *,
+    filtered: bool = False,
+) -> HistorySummary:
     known_counts = [
         record.physical_event_count for record in records if record.physical_event_count is not None
     ]
     roles = Counter(
         record.participation_role.value.replace("_", " ").capitalize() for record in records
     )
-    summary = HistorySummary(
+    return HistorySummary(
         approved_events=len({record.event_id for record in records}),
         distinct_event_days=len({record.event_date for record in records}),
         first_record_date=records[0].event_date if records else None,
         last_record_date=records[-1].event_date if records else None,
-        all_recorded_first_date=recorded_days[0] if recorded_days else None,
-        all_recorded_last_date=recorded_days[-1] if recorded_days else None,
+        all_recorded_first_date=first_recorded,
+        all_recorded_last_date=last_recorded,
         weapon_systems=dict(sorted(Counter(record.weapon_name for record in records).items())),
         roles=dict(sorted(roles.items())),
         known_count_records=len(known_counts),
         unknown_count_records=len(records) - len(known_counts),
-        known_launches_total=sum(known_counts),
-        sources=dict(sorted(Counter(record.intake_source.value for record in records).items())),
+        known_launches_total=sum(known_counts) if known_counts or not filtered else None,
+        sources=dict(sorted(Counter(record.record_source for record in records).items())),
     )
-    months = tuple(_month_coverage(window, records) for window in month_windows(period))
-    drafts = _excluded_ids(conn, person_id, EventStatus.DRAFT)
-    rejected = _excluded_ids(conn, person_id, EventStatus.REJECTED)
+
+
+def _missing_information(
+    records: tuple[HistoryRecord, ...], months: tuple[MonthCoverage, ...], *, filtered: bool = False
+) -> tuple[MissingItem, ...]:
     missing_months = ", ".join(month.label for month in months if not month.records)
     missing = []
     unknown_ids = tuple(record.event_id for record in records if not record.count_known)
@@ -231,17 +274,46 @@ def build_person_history(
             )
         )
     if missing_months:
+        subject = "matching approved" if filtered else "approved"
         missing.append(
             MissingItem(
                 code="months_without_records",
-                text=f"No approved records available for {missing_months}.",
+                text=f"No {subject} records available for {missing_months}.",
             )
         )
+    return tuple(missing)
+
+
+def build_person_history(
+    conn: sqlite3.Connection, person_id: str, *, period: ReportingPeriod, generated_on: date
+) -> OccupationalHistory:
+    """Build a deterministic history of approved participation within the period."""
+    person = store.get_person(conn, person_id)
+    if person is None:
+        raise store.StoreError(f"unknown person {person_id}")
+    history = sorted(
+        store.member_history(conn, person_id), key=lambda entry: (entry.event_date, entry.event_id)
+    )
+    records = tuple(
+        _participation_record(conn, entry)
+        for entry in history
+        if period.start <= entry.event_date <= period.end
+    )
+    recorded_days = [entry.event_date for entry in history if entry.event_date <= period.end]
+    summary = _summarize(
+        records,
+        recorded_days[0] if recorded_days else None,
+        recorded_days[-1] if recorded_days else None,
+    )
+    months = tuple(_month_coverage(window, records) for window in month_windows(period))
+    drafts = _excluded_ids(conn, person_id, EventStatus.DRAFT)
+    rejected = _excluded_ids(conn, person_id, EventStatus.REJECTED)
+    missing = _missing_information(records, months)
     if drafts:
-        missing.append(
+        missing += (
             MissingItem(
                 code="pending_drafts", text="Drafts are awaiting human review.", event_ids=drafts
-            )
+            ),
         )
     return OccupationalHistory(
         generated_on=generated_on,
@@ -262,7 +334,7 @@ def build_person_history(
             rejected=len(rejected),
             records_outside_period=len(history) - len(records),
         ),
-        missing_information=tuple(missing),
+        missing_information=missing,
         limitations=(
             *LIMITATIONS,
             f"Approved records only; {len(drafts)} draft and {len(rejected)} rejected "
@@ -271,7 +343,51 @@ def build_person_history(
     )
 
 
+def filter_history(history: OccupationalHistory, filters: HistoryFilters) -> OccupationalHistory:
+    """Apply filters to recorded participation and recompute the matching coverage."""
+    if not filters.active:
+        return history
+    if filters.weapon_system_id is not None and filters.weapon_name is None:
+        names = {record.weapon_system_id: record.weapon_name for record in history.records}
+        filters = filters.model_copy(update={"weapon_name": names.get(filters.weapon_system_id)})
+    records = tuple(
+        record
+        for record in history.records
+        if (filters.weapon_system_id is None or record.weapon_system_id == filters.weapon_system_id)
+        and (
+            filters.participation_role is None
+            or record.participation_role == filters.participation_role
+        )
+        and (
+            filters.activity_count is None
+            or record.count_known == (filters.activity_count == "known")
+        )
+        and (filters.record_source is None or record.record_source == filters.record_source)
+    )
+    summary = _summarize(
+        records,
+        records[0].event_date if records else None,
+        records[-1].event_date if records else None,
+        filtered=True,
+    )
+    months = tuple(_month_coverage(window, records) for window in month_windows(history.period))
+    pending = tuple(item for item in history.missing_information if item.code == "pending_drafts")
+    missing = _missing_information(records, months, filtered=True)
+    return history.model_copy(
+        update={
+            "schema_version": SCHEMA_VERSION,
+            "records": records,
+            "summary": summary,
+            "months": months,
+            "missing_information": (*missing, *pending),
+            "filters": filters,
+        }
+    )
+
+
 def history_json(history: OccupationalHistory) -> str:
     """Serialize the same history used by the person view."""
     data = history.model_dump(mode="json")
+    if history.filters is not None:
+        data["filters"] = history.filters.model_dump(mode="json", exclude_none=True)
     return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

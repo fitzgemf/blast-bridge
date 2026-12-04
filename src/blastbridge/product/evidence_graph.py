@@ -111,6 +111,7 @@ def evidence_map(
         EventStatus.DRAFT: "Draft · awaiting approval",
         EventStatus.APPROVED: "Approved record",
         EventStatus.REJECTED: "Rejected record",
+        EventStatus.SUPERSEDED: "Superseded record",
     }
     for letter, record in zip(("A", "B"), comparison.sources, strict=True):
         sources[record.event_id] = node(
