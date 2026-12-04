@@ -2525,6 +2525,18 @@ def show_decision(event_id: str) -> None:
                 f"{escape(event.event_id)}.</div>",
                 unsafe_allow_html=True,
             )
+            missing = ui.missing_training_information(d)
+            ui.compact_line(
+                f"Missing information · {', '.join(missing) if missing else 'None found'}"
+            )
+            replacement = correction_awaiting_review(event.event_id)
+            if replacement is not None:
+                st.caption(f"Correction {replacement.event_id} awaiting review")
+                if st.button("Open", key=f"open-correction-{replacement.event_id}"):
+                    open_review(replacement.event_id)
+            elif missing or related_supplements(event.event_id, evidence_sources()):
+                if st.button("Resolve with supplemental evidence", type="primary"):
+                    open_resolution(event.event_id, origin="record")
             render_affected_personnel(event)
             render_record_history(event, expanded=True)
             if st.session_state.get("resolve_origin") == "unit" and st.button(

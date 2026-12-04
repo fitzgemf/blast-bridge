@@ -191,10 +191,7 @@ def _write_pdf(
                 f"/Contents {page_id + 1} 0 R >>"
             ).encode("ascii")
         )
-        footer = (
-            f"BlastBridge {title} · Fictional demonstration data · {identifier} · "
-            f"Page {index} of {len(pages)}"
-        )
+        footer = f"BlastBridge {title} · {identifier} · Page {index} of {len(pages)}"
         footer_rule = b"0.82 G 0.5 w 42 49 m 570 49 l S\n"
         stream = (
             _PAGE_BAND

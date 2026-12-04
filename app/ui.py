@@ -365,7 +365,7 @@ input, textarea {background:var(--bb-surface)!important;}
 .st-key-attention-heading {justify-content:space-between;}
 .st-key-attention-heading [data-testid="stPageLink"] {white-space:nowrap;}
 .st-key-attention-heading [data-testid="stPageLink"] p {font-size:14px;}
-.st-key-surface-org .st-key-log-action [data-testid="stPopover"] {justify-content:flex-end;}
+.st-key-surface-org-day .st-key-log-action [data-testid="stPopover"] {justify-content:flex-end;}
 .st-key-ai-workspace {padding:24px;}
 .st-key-proposed-draft {margin-top:16px;}
 .bb-avatar {width:36px; height:36px; border-radius:50%; display:flex;
@@ -742,7 +742,7 @@ input, textarea {background:var(--bb-surface)!important;}
   font-size:14px; font-weight:650;}
 [class*="st-key-import-record-"] {border:1px solid var(--bb-line); border-radius:6px;
   background:var(--bb-surface); padding:10px 14px; gap:2px!important;}
-[class*="st-key-import-record-"].needs-attention {box-shadow:inset 3px 0 0 var(--bb-followup);}
+[class*="st-key-import-record-needs_attention-"] {box-shadow:inset 3px 0 0 var(--bb-followup);}
 .bb-record-meta {font-size:12px; color:var(--bb-muted);}
 /* Version timeline for record history. */
 .bb-version {position:relative; padding:0 0 4px 22px;}
